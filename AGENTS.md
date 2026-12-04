@@ -22,6 +22,7 @@ Jaimo Flow：原生、本地优先的 macOS 个人工具站（菜单栏应用，
 入口有两个：`⌥Space` 全局快捷键，以及屏幕顶部中央的「刘海」悬停入口。窗口内有 7 个页面：首页 / 应用 / 提示词 / 剪切板 / Vibehub / 终端 / 额度。另外有内置扩展：截图与贴图、截图识别与翻译。
 
 - 「偏好设置 → 导航栏与页面」可独立开关七个页面并选择「图标 + 名称」或「仅图标」，默认全部开启并显示图标与名称。「首页模块」独立控制录音与转写、镜子，默认开启。
+- 「偏好设置 → 通用 → 全屏时隐藏顶部刘海」默认开启，任意显示器出现全屏时隐藏刘海并收起小兜。`⌥Space` 继续控制工具站。
 - 提示词是通用可复用模板库，调用时填写 `{{变量}}`。Vibehub 是面向 Vibe Coding 的编程话术与术语知识库，完整记录话术原文、适用场景、术语定义与含义。
 - 前身叫 **ClipFlow**，后来叫 **Jaimo clip**。代码、target、Bundle ID、数据目录仍用 ClipFlow 命名，**用户可见品牌一律写 `Jaimo Flow`**。
 - 不用账户、不做云同步、不用 Electron。只有用户主动操作时才联网：检查更新、Vibehub Agent、录音转写、镜子随机照片、额度页的本机 CLI、Gemini OAuth 及 DeepSeek API 查询。
@@ -44,7 +45,7 @@ Jaimo Flow：原生、本地优先的 macOS 个人工具站（菜单栏应用，
 | 核心自检 | `./Scripts/run-self-test.sh`（含剪贴板去重、SQLite 淘汰及收藏保留） |
 | 钥匙串自检 | `./Scripts/run-credential-self-test.sh` |
 | 备忘录/便签自检 | `./Scripts/run-memo-self-test.sh` |
-| 面板自检 | `./Scripts/run-panel-self-test.sh`（含原生主窗与小兜强制外观、跟随系统及旧偏好兼容，终端、录音、应用目录、账号额度按需加载，重开窗口、切页和退出设置触发额度过期检查，监听生命周期、剪贴板增量一致性与观察通知隔离、资料库快捷键和保存转页，以及七页开关默认值、独立持久化、最后一页保护、导航显示方式与恢复默认、启动与运行时导航回落、固定快捷键、终端与额度资源释放、首页模块默认值与持久化、资源释放和快捷键、首页可见性及隐藏偏好恢复） |
+| 面板自检 | `./Scripts/run-panel-self-test.sh`（含原生主窗与小兜强制外观、跟随系统及旧偏好兼容，终端、录音、应用目录、账号额度按需加载，重开窗口、切页和退出设置触发额度过期检查，监听生命周期、剪贴板增量一致性与观察通知隔离、资料库快捷键和保存转页，以及七页开关默认值、独立持久化、最后一页保护、导航显示方式与恢复默认、启动与运行时导航回落、固定快捷键、终端与额度资源释放、首页模块默认值与持久化、资源释放和快捷键、首页可见性及隐藏偏好恢复。还验证全屏多屏判定、偏好、触发抑制与恢复、快捷键可用性，以及文件中转的引用、校验、重复路径、拖出结果、安全移除、失效清理和旧副本索引） |
 | Vibehub 自检 | `./Scripts/run-vibehub-self-test.sh` |
 | Vibehub Agent 自检 | `./Scripts/run-vibehub-agent-self-test.sh`（模拟模型响应，不联网） |
 | 录音转写自检 | `./Scripts/run-recording-asr-self-test.sh` |
@@ -103,7 +104,7 @@ App/main.swift → AppDelegate（@MainActor）
   │    ├─ HomeDashboardModel  首页组件布局、快速便签、镜子与摄像头；由 PanelController 同步录音与镜子开关，按需创建 RecordingTranscriptionManager
   │    └─ IslandRootView      顶部导航 + 各页面视图
   ├─ HotKeyManager            Carbon 注册 ⌥Space → panelController.toggleHotKey()
-  └─ TopNotchController       顶部刘海 NSPanel：主体展开工具站，耳翼和拖拽打开连体 FileRelayPanel
+  └─ TopNotchController       管理顶部刘海 NSPanel 与全屏抑制，主体展开工具站，耳翼和拖拽打开连体 FileRelayPanel
 ```
 
 页面与文件路径以 `Sources/ClipFlow/` 为基准。标注 `ClipFlowKit/`、`ClipFlowUpdater/` 和 `CTerminal/` 的路径以 `Sources/` 为基准。
@@ -121,8 +122,9 @@ App/main.swift → AppDelegate（@MainActor）
 | 终端 | `Terminal/TerminalView.swift`、`CTerminal/`、仓库根目录下的 `Resources/Terminal/` |
 | 账号额度 | `Quota/QuotaView.swift`（可横向滚动的服务商筛选、瀑布流多列卡片布局 `QuotaMasonryLayout` 及五张官方图标缓存、额度窗口与余额明细、历史折线、按供应商切换且含 Google 网页登录的账号编辑器）；`Quota/QuotaMonitorModel.swift`（账号管理、DeepSeek 与 Gemini 网页登录钥匙串读写与清理、逐账号快照过期检查、并发刷新、历史与原子持久化）；`Quota/QuotaModels.swift`（数据契约、`QuotaBalanceInfo`、供应商标题、账号卡片名称、Codex/AGY/Gemini/DeepSeek 纯解析器）；`Quota/QuotaFetcher.swift`（CLI 路径探测、配置目录、Gemini 钥匙串/文件 OAuth 凭证读取与令牌刷新、DeepSeek HTTP 余额查询、查询协议与取消）；`Quota/GeminiOAuthFlow.swift`（Google 网页登录本机 `127.0.0.1` 回环回调、PKCE 与授权码交换）；`Shell/PanelController.swift`（额度页可见性、Google 网页登录完成后唤回主窗、`⌘7`、`⌘R`、Escape、目录选择器与退出） |
 | 截图/贴图、识别翻译 | `Extensions/ScreenshotExtension.swift`、`Extensions/CaptureSession.swift`、`Extensions/TranslationExtension.swift` |
-| 文件中转小兜 | `FileRelay/FileRelay.swift`（串行导入、独立副本、极简弧边小兜视图、主题同步、原生拖出、缩略图和右键菜单），`Shell/TopNotchController.swift`（刘海几何与小兜状态） |
-| 设置 | `App/SettingsView.swift`（「导航栏与页面」、「首页模块」及按镜子开关显示的「首页照片」）、`App/PreferencesStore.swift` |
+| 顶部刘海 | `Shell/TopNotchController.swift`（刘海几何、小兜和全屏抑制状态），`Shell/TopNotchFullScreenDetector.swift`（公开窗口列表采样、每块屏幕的坐标与全屏判定） |
+| 文件中转小兜 | `FileRelay/FileRelay.swift`（串行校验源文件引用、旧副本索引兼容、极简弧边小兜视图、主题同步、原生拖出、缩略图和右键菜单），`Shell/TopNotchController.swift`（小兜显示与拖入） |
+| 设置 | `App/SettingsView.swift`（「通用」内的全屏隐藏刘海开关、「导航栏与页面」、「首页模块」及按镜子开关显示的「首页照片」）、`App/PreferencesStore.swift` |
 | 更新 | `App/UpdateManager.swift`、`ClipFlowKit/UpdateRelease.swift`、`ClipFlowUpdater/` |
 | 主题 / 动效常量 | `App/PreferencesStore.swift` 的 `FlowAppearance` 决定有效外观。`DesignSystem/Theme.swift` 的 `ClipFlowTheme`、`FlowWindowBackground`、`WindowMetrics` 与共享胶囊、卡片和内嵌槽控制样式。`DesignSystem/Motion.swift` 的 `FlowMotion` 管理动效 |
 
@@ -140,12 +142,15 @@ App/main.swift → AppDelegate（@MainActor）
 | 账号额度 | `Quota/state.json`（账号配置、额度快照与按账号及额度桶索引的历史样本） | `QuotaMonitorModel` |
 | 录音与转写文字 | `Recordings/`（`.m4a`、`.transcript.json`、`.txt`） | `AudioRecorderModel`、`RecordingTranscriptionManager` |
 | 镜子封面 | `Mirror/` | `HomeDashboardModel` |
-| 文件中转 | `FileRelay/`（独立副本和 `index.json`） | `FileRelayModel` |
-| 偏好 | `UserDefaults`（`appearance` 取 `system` / `light` / `black`，其余如 `excludedApps`、`island.lastDestination`、`island.workspaceSize`、`fileRelay.removeAfterDrag`） | `PreferencesStore` 等 |
+| 文件中转 | `FileRelay/index.json` 存源路径、可选 macOS 书签和元数据，兼容旧版 `relativePath` 及 `FileRelay/<UUID>/` 内的独立副本 | `FileRelayModel` |
+| 偏好 | `UserDefaults`（`appearance` 取 `system` / `light` / `black`，其余如 `excludedApps`、`island.lastDestination`、`island.workspaceSize`） | `PreferencesStore` 等 |
+| 顶部刘海开关 | `UserDefaults`（`topNotch.isEnabled` 和 `topNotch.hideInFullScreen` 各自默认 `true`） | `TopNotchController`、`PreferencesStore` |
 | 页面显隐 | `UserDefaults`（`navigation.homeEnabled`、`navigation.applicationsEnabled`、`navigation.promptsEnabled`、`navigation.clipboardEnabled`、`navigation.vibehubEnabled`，终端及额度沿用 `module.terminalEnabled`、`module.quotaEnabled`，全部默认 `true`） | `PreferencesStore` |
 | 导航显示方式 | `UserDefaults`（`navigation.displayStyle`，默认 `iconAndTitle`，另有 `iconOnly`） | `PreferencesStore` |
 | 首页模块开关 | `UserDefaults`（`module.recordingEnabled`、`module.mirrorEnabled` 默认 `true`） | `PreferencesStore` |
 | 首页组件隐藏偏好 | `UserDefaults`（`home.hiddenWidgets` 保存用户手动隐藏的组件） | `HomeDashboardModel` |
+
+旧版 `fileRelay.removeAfterDrag` 已弃用，拖出结果直接决定文件中转索引是否移除对应记录。
 
 钥匙串服务名（四者互相独立，不能混用）：
 - `com.clipflow.mac.credentials`：剪切板里的 API Key 分组
@@ -180,7 +185,9 @@ SQLite 结构变更：在 `SQLiteStore.swift` 里用 `CREATE TABLE IF NOT EXISTS
 - **镜子模块关闭**。立即停止预览和待处理的摄像头启动请求，在采集队列停止会话并移除设备输入；设置隐藏「首页照片」，保留本地封面。重新开启时恢复镜子原来的显示或隐藏状态，用户可手动启动摄像头。
 - **首页组件可用性**。关闭录音或镜子会把对应组件从网格和「已隐藏」恢复入口同时过滤。模块状态独立于 `home.hiddenWidgets`，重新开启后恢复原有的显示或隐藏状态。
 - **录音删除**：工作台删除需要二次确认，永久删除录音及其字幕 JSON、TXT；正在录制或暂停的当前文件不可删除。删除须取消转写、停止并重置对应播放器、清理缓存与选中状态，并同步首页录音组件；部分文件删除失败需向用户报告。自检使用注入的临时录音目录和独立偏好，不触碰真实录音或钥匙串。
-- **文件中转小兜**：保留 `FileRelay/index.json` 格式和每项独立副本；连续导入必须串行排队且逐项容错。小兜贴合刘海下沿居中悬垂，背景外观同步 `PreferencesStore.appearance`（Jaimo Flow 主题），界面仅展示文件图标/缩略图与文件名，不添加额外工具栏、描述和可见按钮（预览/复制/定位/移除/清空收进文件右键菜单与刘海菜单）。拖出仅在成功且用户启用 `fileRelay.removeAfterDrag` 时移除对应副本，默认关闭。固定或原生拖出期间不得自动收起，固定时外部点击也不能收起；工具站和小兜互斥。拖拽剪贴板在结束后可能保留旧文件 URL，必须以空闲 changeCount 排除旧数据，并在拖出期间禁用拖入识别；松手、接收拖放及拖出结束后刷新基准。面板自检使用临时目录和独立偏好。
+- **顶部刘海全屏抑制**。用公开 Core Graphics 窗口列表与 `NSScreen` 检查任意屏幕的整屏窗口及物理刘海安全区内的原生全屏，仅采信合法全屏层级（`normalWindow`–`utilityWindow`、`statusWindow`、`screenSaverWindow`），排除拖拽层（`draggingWindow`）、浮层、中英文系统外壳、自身窗口，以及普通桌面可见菜单栏下方的整屏覆盖层误判。不请求屏幕录制权限。切换空间、激活应用、屏幕变化、唤醒时立即采样，入口运行且全屏隐藏开关开启时每 0.8 秒补查一次；普通桌面主动拖入或拖出文件期间暂缓由轮询或切应用触发的全屏抑制（切空间仍立即生效）。抑制时取消延迟任务，无动画收起小兜，屏蔽刘海和小兜的悬停、点击与拖入。`⌥Space` 继续由 `PanelController` 处理。恢复时重新定位，鼠标已在入口内则等鼠标先离开再响应悬停。
+- **文件中转小兜**。连续拖入串行校验，逐项提示不存在或无法移动的文件，对同一标准化路径去重。新条目只保存路径和可选文件书签，导入阶段用 `.generic`，原文件留在原处。拖出提供 `.move` 和 `.copy`，移动成功或非空拖出结果且原路径消失时从索引移除。复制后原路径仍存在就保留记录，取消拖拽保留记录。移除、清空及失效清理只清理新式引用和缩略图。启动与打开小兜时解析书签并清理失效记录。旧索引的 `relativePath` 独立副本仍可访问，移除或清空可以清理旧副本，拖出完成只清理空的旧容器。
+- **文件中转交互**。小兜贴合刘海下沿居中悬垂，背景同步 `PreferencesStore.appearance`（Jaimo Flow 主题），常态只显示图标或缩略图与文件名，失败时显示反馈。重开小兜时，根据源文件路径和修改信息更新已加载的缩略图。预览、复制、访达定位、移除和清空保留在文件右键菜单或刘海菜单。普通桌面上的固定或原生拖出期间保持小兜打开，固定时外部点击也不能收起，工具站和小兜互斥。拖拽剪贴板可能保留旧文件 URL，用空闲 changeCount 排除旧数据，拖出期间禁用拖入识别，在松手、接收拖放、拖出结束和全屏恢复时刷新基准。面板自检使用临时目录和独立偏好。
 - **隐藏窗口**：立即停止接受输入并释放摄像头。主面板的全局外部点击、本地与全局指针、键盘监听在展开时安装，收起动画结束时卸载，销毁时兜底。动画的异步回调要确认当前仍是同一次隐藏，不能误关用户快速重新唤出的窗口或卸载重新展开后的监听。
 - **动效**：时长和弹簧参数统一从 `FlowMotion` 读取；必须支持系统「减弱动态效果」；切换页面时不加动画。具体数值以 `DESIGN.md` 为准。
 
@@ -189,6 +196,7 @@ SQLite 结构变更：在 `SQLiteStore.swift` 里用 `CREATE TABLE IF NOT EXISTS
 - **新增一个页面**：在 `ToolDestination` 中加 case（包括 title 和 symbolName）→ 在 `IslandRootView` 中接上视图 → 在 `PanelController` 中补 ⌘数字 快捷键和离开页面时的保存逻辑 → 更新 README 的快捷键列表。
 - **新增首页组件**：`HomeDashboardModel.WidgetID` + `HomeWidgetRegistry` → 在 `HomeDashboardView` 中渲染。尺寸遵循 `HomeWidgetSize` 和 DESIGN.md 的 Bento 规则。
 - **改动额度接入**：用 `run-quota-self-test.sh` 验证解析、取消和持久化，修改可见性、导航或模块开关时同时运行面板自检。通过注入 `fileURL` 和 `QuotaFetching` 隔离数据与 CLI，通过 `now` 注入固定时间来验证过期边界，通过 `quotaMonitorFactory` 注入面板。更新 README 的使用方式和隐私说明。
+- **改动刘海或文件中转**。面板自检通过 `fullScreenDetector` 注入全屏切换，以纯函数覆盖多屏几何，文件中转模型注入临时索引及测试文件并模拟 AppKit 的拖出结果。
 - **新增需要密钥的功能**：用 `CredentialStore(service: "com.clipflow.mac.<功能名>")` 单独建一个服务名；接口地址等非敏感配置放 UserDefaults。远程地址必须是 HTTPS，本机地址可以用 HTTP。
 - **发布新版本**：改 `Resources/Info.plist` 中的 `CFBundleShortVersionString` 和递增 `CFBundleVersion` → 写 `docs/releases/vX.Y.Z.md` → 更新 README 的版本信息 → 运行自检和 `package-dmg.sh` → 按第 1 节安装到 `/Applications` 并验证。GitHub Release 的 tag 必须是 `vX.Y.Z`，并与 plist 版本一致；发布时设为 latest，并同时上传 DMG 与同名 `.sha256`。资产要符合 README「应用内更新」一节的契约，否则用户端更新器会拒绝安装。
 - **DMG 兼容入口**：`package-dmg.sh` 会在 DMG 里放一个隐藏的软链接 `Jaimo clip.app`，供 0.3.x–0.5.0 的旧更新器使用，不要删除。
@@ -199,6 +207,7 @@ SQLite 结构变更：在 `SQLiteStore.swift` 里用 `CREATE TABLE IF NOT EXISTS
 - `PanelController` 将同一个 `PreferencesStore` 传给 `IslandShellModel`，并把 `preferences.defaults` 传给默认的 `HomeDashboardModel`；面板自检中创建的临时窗口控制器（如超大尺寸适配验证）必须在对应断言后立即收起并释放，且注入隔离的 `UserDefaults` 与临时备忘录目录，避免残留全屏窗口遮挡屏幕或污染 `UserDefaults.standard`（如 `island.lastDestination`）。
 - `@Published` 订阅使用发布的新值处理页面和首页模块变更，因为回调发出时偏好属性可能仍是旧值。导航将可用页面更新、回落和资源释放放在同一禁用动画的事务中。摄像头的停止和新启动通过同一串行队列执行，旧的启动回调只认当前操作 ID。
 - `TopNotchController.handleEvent` 只在处理左键拖拽及松开时访问拖拽剪贴板。普通移动直接走指针路径，并保留 `handlePointerEvent` 可注入拖拽状态的自检入口。
+- Core Graphics 窗口列表以主屏左上角为原点，AppKit 屏幕坐标以主屏左下角为原点。拖出结果须检查拖拽开始时交给目标的原 URL，书签可能已解析到移动后的地址。拖出回调不得删除任何源文件或新位置的文件。
 - 自检录音和剪贴板增量时分别注入临时录音目录及 SQLite 数据库，应用目录偏好跟随面板使用的 `UserDefaults`。资料库快捷键自检用独立偏好、临时 SQLite、测试剪贴板和独立钥匙串服务。
 - 模块开关自检使用独立偏好和临时录音、封面、备忘录、每日复盘与额度数据，验证关闭后录音与封面仍可原样读取。面板自检只注入模拟额度查询，额度自检只调用模拟查询器和临时替身程序。
 - 额度查询需同时排空 stdout 和 stderr。子进程退出后只读取已到达的数据，避免其后代仍持有管道时阻塞查询。配置目录选择器开启时让 AppKit 处理 Escape，并暂停面板的指针及外部点击收起检查。读取额度状态失败时保留原文件并显示错误。

@@ -548,8 +548,197 @@ func finishWindowAnimation(_ panel: NSPanel) {
     }
 }
 
+private final class RelayDropInfo: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    let draggingSourceOperationMask: NSDragOperation = [.generic, .copy, .move]
+    let draggingLocation = NSPoint.zero
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingDestinationWindow: NSWindow? = nil
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 0
+    let springLoadingHighlight: NSSpringLoadingHighlight = .none
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?,
+                                classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
+}
+
+@MainActor
+func testFullScreenGeometry() throws {
+    typealias Detector = TopNotchFullScreenDetector
+    let primary = Detector.Screen(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), safeAreaTop: 38)
+    let external = Detector.Screen(frame: CGRect(x: -1600, y: 200, width: 1600, height: 1000), safeAreaTop: 0)
+    let below = Detector.Screen(frame: CGRect(x: 0, y: -800, width: 1200, height: 800), safeAreaTop: 0)
+    let fullPrimary = Detector.Window(bounds: primary.frame, ownerPID: 1, layer: 3)
+    let fullExternal = Detector.Window(bounds: CGRect(x: -1600, y: -300, width: 1600, height: 1000), ownerPID: 2, layer: 0)
+    let fullBelow = Detector.Window(bounds: CGRect(x: 0, y: 900, width: 1200, height: 800), ownerPID: 3, layer: 0)
+    let nativePrimary = Detector.Window(bounds: CGRect(x: 0, y: 38, width: 1440, height: 862), ownerPID: 1, layer: 0)
+    let menuPrimary = Detector.Window(bounds: CGRect(x: 0, y: 0, width: 1440, height: 38), ownerPID: 4, layer: 24,
+                                      isSystemSurface: true, isMenuBar: true)
+    let menuExternal = Detector.Window(bounds: CGRect(x: -1600, y: -300, width: 1600, height: 25), ownerPID: 4, layer: 24,
+                                       isSystemSurface: true, isMenuBar: true)
+    let normalExternal = Detector.Window(bounds: CGRect(x: -1600, y: -275, width: 1600, height: 975), ownerPID: 2, layer: 0)
+    let dock = Detector.Window(bounds: primary.frame, ownerPID: 5, layer: 20, isSystemSurface: true)
+    let dragOverlay = Detector.Window(bounds: primary.frame, ownerPID: 8, layer: Int(CGWindowLevelForKey(.draggingWindow)))
+    let popupOverlay = Detector.Window(bounds: primary.frame, ownerPID: 8, layer: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+    let genericOverlay = Detector.Window(bounds: primary.frame, ownerPID: 8, layer: Int(CGWindowLevelForKey(.overlayWindow)))
+    let dockLayerNonSystem = Detector.Window(bounds: primary.frame, ownerPID: 8, layer: Int(CGWindowLevelForKey(.dockWindow)))
+    let shieldFullScreen = Detector.Window(bounds: primary.frame, ownerPID: 9, layer: Int(CGWindowLevelForKey(.screenSaverWindow)))
+    let statusFullScreen = Detector.Window(bounds: primary.frame, ownerPID: 9, layer: Int(CGWindowLevelForKey(.statusWindow)))
+    let selfWindow = Detector.Window(bounds: primary.frame, ownerPID: 42, layer: 99)
+    let wallpaper = Detector.Window(bounds: primary.frame, ownerPID: 6, layer: -1)
+    let transparent = Detector.Window(bounds: primary.frame, ownerPID: 7, layer: 0, alpha: 0)
+    func detect(_ windows: [Detector.Window]) -> Bool {
+        Detector.isAnyScreenFullScreen(screens: [external, primary, below], windows: windows, selfPID: 42)
+    }
+    try require(detect([fullPrimary]) && detect([fullExternal]) && detect([fullBelow]), "整屏和任意方向的外接屏全屏检测错误")
+    try require(detect([nativePrimary, menuExternal]), "物理刘海下的原生全屏被另一块屏的菜单栏遮蔽")
+    try require(!detect([nativePrimary, menuPrimary]), "普通桌面最大化窗口误判为原生全屏")
+    try require(!detect([fullPrimary, menuPrimary]), "普通桌面可见菜单栏下方的整屏覆盖层误判为全屏")
+    try require(detect([shieldFullScreen, menuPrimary]) && detect([statusFullScreen, menuPrimary]), "菜单栏之上的全屏播放或演示窗口未被识别")
+    try require(!detect([normalExternal]) && !detect([normalExternal, menuExternal]), "无刘海的普通最大化窗口误判为全屏")
+    try require(!detect([dock, dragOverlay, popupOverlay, genericOverlay, dockLayerNonSystem, selfWindow, wallpaper, transparent]),
+                "系统外壳、拖拽层、浮层、自身窗口、桌面或透明窗口误判为全屏")
+}
+
+@MainActor
+func waitForRelayImports(_ relay: FileRelayModel) async throws {
+    let deadline = Date().addingTimeInterval(5)
+    while relay.isImporting && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+    try require(!relay.isImporting, "文件中转导入超时")
+}
+
+@MainActor
+func testRelayDragAndPruning(notch: TopNotchController, directory: URL, sourceA: URL, sourceB: URL) async throws {
+    let fileManager = FileManager.default
+    let relay = notch.relayModel
+    let root = directory.appendingPathComponent("Relay")
+    let index = JSONFileStore<[FileRelayItem]>(fileURL: root.appendingPathComponent("index.json"))
+    try require(RelayDragView.sourceOperations == [.move, .copy], "拖出掩码必须同时支持移动和复制")
+    guard let itemA = relay.items.first(where: { $0.sourcePath == sourceA.path }),
+          let itemB = relay.items.first(where: { $0.sourcePath == sourceB.path }) else {
+        throw PanelTestError.failed("导入项目没有保留源文件路径")
+    }
+    let draggedA = RelayDraggedFile(item: itemA, originalURL: sourceA)
+    let draggedB = RelayDraggedFile(item: itemB, originalURL: sourceB)
+    relay.isDraggingOut = true
+    relay.finishDrag([draggedB], operation: [])
+    try require(!relay.isDraggingOut && relay.items.contains(itemB), "取消拖拽后状态或条目丢失")
+    relay.isDraggingOut = true
+    let copiedB = directory.appendingPathComponent("复制后.txt")
+    try fileManager.copyItem(at: sourceB, to: copiedB)
+    relay.finishDrag([draggedB], operation: .copy)
+    try require(!relay.isDraggingOut && relay.items.contains(itemB) && fileManager.fileExists(atPath: sourceB.path)
+                && fileManager.fileExists(atPath: copiedB.path), "复制拖出后丢失原文件、副本或中转条目")
+
+    let movedA = directory.appendingPathComponent("移动后.txt")
+    try fileManager.moveItem(at: sourceA, to: movedA)
+    relay.isDraggingOut = true
+    relay.finishDrag([draggedA], operation: .move)
+    let persisted = try index.load()
+    try require(!relay.isDraggingOut && !fileManager.fileExists(atPath: sourceA.path) && fileManager.fileExists(atPath: movedA.path)
+                && relay.items == [itemB] && persisted == [itemB], "移动拖出后没有正确保留目的文件或持久化清理中转条目")
+
+    relay.remove(itemB)
+    try require(relay.items.isEmpty && fileManager.fileExists(atPath: sourceB.path), "右键移除引用删除了真实文件")
+    let folder = directory.appendingPathComponent("原文件夹", isDirectory: true)
+    let child = folder.appendingPathComponent("内容.txt")
+    try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([7]).write(to: child)
+    relay.add(urls: [folder, sourceB, copiedB, movedA])
+    try await waitForRelayImports(relay)
+    guard let folderItem = relay.items.first(where: { $0.sourcePath == folder.path }),
+          let copiedItem = relay.items.first(where: { $0.sourcePath == copiedB.path }),
+          let movedItem = relay.items.first(where: { $0.sourcePath == movedA.path }) else {
+        throw PanelTestError.failed("重复测试导入没有建立源路径引用")
+    }
+    try require(folderItem.isDirectory && relay.resolvedURL(for: folderItem)?.path == folder.path, "文件夹未以原路径暂存")
+    let renamedB = directory.appendingPathComponent("复制后更名.txt")
+    try fileManager.moveItem(at: copiedB, to: renamedB)
+    let renamedURL = relay.resolvedURL(for: copiedItem)
+    try require(copiedItem.bookmarkData != nil && renamedURL?.path == renamedB.path, "书签未跟随同卷更名")
+    relay.finishDrag([RelayDraggedFile(item: copiedItem, originalURL: copiedB)], operation: .copy)
+    try require(!relay.items.contains(copiedItem) && fileManager.fileExists(atPath: renamedB.path),
+                "成功拖出且原路径已移走时没有清理条目，或误删了新路径")
+    relay.finishDrag([RelayDraggedFile(item: movedItem, originalURL: movedA)], operation: .move)
+    try require(!relay.items.contains(movedItem) && fileManager.fileExists(atPath: movedA.path), "收到移动结果时误删仍在原处的文件")
+
+    try fileManager.removeItem(at: sourceB)
+    notch.showRelay()
+    let afterPrune = try index.load()
+    try require(relay.items == [folderItem] && afterPrune == [folderItem], "打开小兜未清理失效引用并持久化")
+    relay.add(urls: [movedA])
+    try await waitForRelayImports(relay)
+    try fileManager.removeItem(at: movedA)
+    let reloaded = FileRelayModel(rootURL: root)
+    let afterLoad = try index.load()
+    try require(reloaded.items == [folderItem] && afterLoad == [folderItem], "启动时未清理失效引用并持久化")
+    relay.clearAll()
+    let afterClear = try index.load()
+    try require(relay.items.isEmpty && afterClear.isEmpty && fileManager.fileExists(atPath: child.path), "清空引用删除了真实文件夹或未清空索引")
+    notch.handleEscape()
+    finishWindowAnimation(notch.relayPanel)
+}
+
+@MainActor
+func testLegacyRelay(directory: URL) throws {
+    struct LegacyItem: Codable {
+        let id: UUID
+        let originalName: String
+        let relativePath: String
+        let isDirectory: Bool
+        let byteSize: Int64
+        let addedAt: Date
+    }
+    let fileManager = FileManager.default
+    let root = directory.appendingPathComponent("LegacyRelay")
+    let index = root.appendingPathComponent("index.json")
+    let fixtures = try (1...4).map { number -> LegacyItem in
+        let id = UUID()
+        let name = "副本\(number).txt"
+        let relativePath = "\(id.uuidString)/\(name)"
+        let url = root.appendingPathComponent(relativePath)
+        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([UInt8(number)]).write(to: url)
+        return LegacyItem(id: id, originalName: name, relativePath: relativePath, isDirectory: false, byteSize: 1, addedAt: Date())
+    }
+    try JSONFileStore<[LegacyItem]>(fileURL: index).save(fixtures)
+    let relay = FileRelayModel(rootURL: root)
+    let items = fixtures.compactMap { fixture in relay.items.first { $0.id == fixture.id } }
+    try require(items.count == fixtures.count && items.allSatisfy { $0.sourcePath == nil }, "旧版副本索引解码失败")
+    let movedURL = root.appendingPathComponent(fixtures[0].relativePath)
+    let removedURL = root.appendingPathComponent(fixtures[1].relativePath)
+    let clearedURL = root.appendingPathComponent(fixtures[2].relativePath)
+    let renamedURL = root.appendingPathComponent(fixtures[3].relativePath)
+    try require(relay.resolvedURL(for: items[0])?.path == movedURL.path, "旧版相对路径未解析到副本")
+    let destination = directory.appendingPathComponent("旧版副本拖出.txt")
+    try fileManager.moveItem(at: movedURL, to: destination)
+    relay.finishDrag([RelayDraggedFile(item: items[0], originalURL: movedURL)], operation: .move)
+    try require(fileManager.fileExists(atPath: destination.path)
+                && !fileManager.fileExists(atPath: movedURL.deletingLastPathComponent().path), "拖出旧副本后未清理空容器或误删目的文件")
+    let withinContainer = renamedURL.deletingLastPathComponent().appendingPathComponent("访达的新位置.txt")
+    try fileManager.moveItem(at: renamedURL, to: withinContainer)
+    relay.finishDrag([RelayDraggedFile(item: items[3], originalURL: renamedURL)], operation: .move)
+    try require(fileManager.fileExists(atPath: withinContainer.path) && !relay.items.contains(items[3]),
+                "成功拖出旧副本时误删容器内的新文件")
+    relay.remove(items[1])
+    try require(!fileManager.fileExists(atPath: removedURL.deletingLastPathComponent().path), "右键移除未清理旧版副本容器")
+    relay.clearAll()
+    let persisted = try JSONFileStore<[FileRelayItem]>(fileURL: index).load()
+    try require(relay.items.isEmpty && persisted.isEmpty && !fileManager.fileExists(atPath: clearedURL.deletingLastPathComponent().path),
+                "清空未清理旧版副本容器和索引")
+}
+
 @MainActor
 func testTopNotch(controller: PanelController, model: AppModel, defaults: UserDefaults, directory: URL) async throws {
+    try testFullScreenGeometry()
+    try testLegacyRelay(directory: directory)
     let screenRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
     let air = TopNotchGeometry.frame(screen: screenRect, visible: NSRect(x: 0, y: 60, width: 1440, height: 815))
     try require(air.midX == 720 && air.maxY == 900 && air.height == 25, "无刘海屏幕入口未贴住菜单栏中央")
@@ -567,8 +756,13 @@ func testTopNotch(controller: PanelController, model: AppModel, defaults: UserDe
 
     controller.hide()
     finishWindowAnimation(controller.panel)
-    let notch = TopNotchController(panelController: controller, relayModel: FileRelayModel(rootURL: directory.appendingPathComponent("Relay"), defaults: defaults),
-                                   defaults: defaults, monitorsPointer: false)
+    var isFullScreen = false
+    var detectionCount = 0
+    let notch = TopNotchController(panelController: controller, relayModel: FileRelayModel(rootURL: directory.appendingPathComponent("Relay")),
+                                   monitorsPointer: false, fullScreenDetector: {
+        detectionCount += 1
+        return isFullScreen
+    })
     controller.onVisibilityChanged = { [weak notch] in notch?.workspaceVisibilityChanged($0) }
     defer {
         controller.onVisibilityChanged = nil
@@ -642,20 +836,29 @@ func testTopNotch(controller: PanelController, model: AppModel, defaults: UserDe
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try Data("原始 A".utf8).write(to: sourceA)
     try Data("原始 B".utf8).write(to: sourceB)
-    try require(!notch.relayModel.removeAfterDrag, "拖出后移除默认应关闭")
-    notch.relayModel.add(urls: [sourceA, directory.appendingPathComponent("不存在")])
-    notch.relayModel.add(urls: [sourceB])
-    let importDeadline = Date().addingTimeInterval(5)
-    while (notch.relayModel.isImporting || notch.relayModel.items.count < 2) && Date() < importDeadline {
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
+    let lockedDirectory = directory.appendingPathComponent("不可写目录")
+    let lockedFile = lockedDirectory.appendingPathComponent("不可移动.txt")
+    try FileManager.default.createDirectory(at: lockedDirectory, withIntermediateDirectories: true)
+    try Data([0]).write(to: lockedFile)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedDirectory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDirectory.path) }
+    notch.relayModel.add(urls: [sourceA, directory.appendingPathComponent("不存在.txt"), lockedFile])
+    let alternateA = directory.appendingPathComponent("Relay/../source-a.txt")
+    notch.relayModel.add(urls: [sourceB, alternateA, sourceB])
+    try await waitForRelayImports(notch.relayModel)
     try require(notch.relayModel.items.count == 2, "连续导入丢失文件或单项失败影响其他文件")
-    try require(notch.relayModel.errorMessage != nil, "连续导入掩盖了失败反馈")
+    let importError = notch.relayModel.errorMessage ?? ""
+    try require(importError.contains("不存在.txt") && importError.contains("不可移动.txt") && importError.contains("无法移动"),
+                "不存在或所在目录不可写的文件未分别提供失败反馈")
     try Data("修改后的原件".utf8).write(to: sourceA)
-    let itemA = notch.relayModel.items.first { $0.originalName == sourceA.lastPathComponent }!
-    let copiedA = try String(contentsOf: notch.relayModel.storedURL(for: itemA), encoding: .utf8)
-    try require(copiedA == "原始 A", "中转文件不是独立副本")
-    try require(FileRelayModel(rootURL: directory.appendingPathComponent("Relay"), defaults: defaults).items.count == 2, "索引未持久化")
+    guard let itemA = notch.relayModel.items.first(where: { $0.originalName == sourceA.lastPathComponent }),
+          let resolvedA = notch.relayModel.resolvedURL(for: itemA) else { throw PanelTestError.failed("原文件引用解析失败") }
+    let originalA = try String(contentsOf: resolvedA, encoding: .utf8)
+    let root = directory.appendingPathComponent("Relay")
+    let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    try require(resolvedA.path == sourceA.path && originalA == "修改后的原件" && contents == ["index.json"],
+                "拖入应只保留引用，原文件修改应立即可读")
+    try require(FileRelayModel(rootURL: root).items.count == 2, "索引未持久化")
     controller.hide()
     finishWindowAnimation(controller.panel)
     notch.handlePointer(at: outside)
@@ -728,6 +931,77 @@ func testTopNotch(controller: PanelController, model: AppModel, defaults: UserDe
     notch.isEnabled = true
     try require(notch.notchPanel.isVisible, "隐藏后无法恢复入口")
 
+    let preferences = controller.preferences
+    try require(preferences.hideNotchInFullScreen && PreferencesStore(defaults: defaults).hideNotchInFullScreen, "全屏隐藏偏好默认未开启")
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    notch.relayModel.isPinned = true
+    notch.showRelay()
+    let drop = RelayDropInfo()
+    defer { drop.draggingPasteboard.releaseGlobally() }
+    try require(drop.draggingPasteboard.writeObjects([sourceB as NSURL]), "写入隔离拖放测试剪贴板失败")
+    guard let notchDropTarget = notch.notchPanel.contentView, let relayDropTarget = notch.relayPanel.contentView else {
+        throw PanelTestError.failed("刘海或小兜缺少原生拖放入口")
+    }
+    try require(notchDropTarget.draggingEntered(drop) == .generic && relayDropTarget.draggingEntered(drop) == .generic,
+                "刘海和小兜拖入阶段应返回通用拖放操作")
+    notch.handleFileDrag(at: inside, hasFiles: true)
+    try require(notch.relayPanel.isVisible && notch.relayModel.isDropTargeted, "全屏测试未成功准备小兜和拖拽高亮")
+    isFullScreen = true
+    workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    try require(!notch.isSuppressedByFullScreen && notch.notchPanel.isVisible && notch.relayPanel.isVisible,
+                "同空间拖动文件期间，非切屏通知误隐藏了刘海和小兜")
+    workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+    try require(notch.isEnabled && notch.isSuppressedByFullScreen && !notch.notchPanel.isVisible
+                && !notch.relayPanel.isVisible && !notch.relayModel.isDropTargeted, "进入全屏未立即隐藏刘海、固定小兜或拖放高亮")
+    notch.handlePointer(at: inside)
+    notch.handleNotchClick(at: inside)
+    notch.handleNotchClick(at: badgePoint)
+    notch.handleFileDrag(at: inside, hasFiles: true)
+    notch.handlePointerEvent(type: .leftMouseDragged, at: inside, dragChangeCount: baseline + 2, hasFileURL: true)
+    notch.showRelay()
+    for target in [notchDropTarget, relayDropTarget] {
+        try require(target.draggingEntered(drop).isEmpty && !target.prepareForDragOperation(drop)
+                    && !target.performDragOperation(drop), "全屏抑制时原生拖入入口仍接收文件")
+    }
+    try await Task.sleep(nanoseconds: 230_000_000)
+    try require(!controller.isVisible && !notch.relayPanel.isVisible && !notch.relayModel.isDropTargeted,
+                "全屏期间悬停、点击或拖拽触发了界面")
+    controller.toggleHotKey()
+    try require(controller.isVisible && !notch.notchPanel.isVisible, "全屏隐藏状态下全局快捷键入口未打开工作区")
+    controller.toggleHotKey()
+    finishWindowAnimation(controller.panel)
+    try require(!controller.isVisible, "全屏隐藏状态下全局快捷键入口未收起工作区")
+
+    preferences.hideNotchInFullScreen = false
+    try require(notch.notchPanel.isVisible && !notch.isSuppressedByFullScreen
+                && defaults.object(forKey: "topNotch.hideInFullScreen") as? Bool == false
+                && !PreferencesStore(defaults: defaults).hideNotchInFullScreen, "全屏期间关闭偏好未立即恢复或持久化")
+    let pausedCount = detectionCount
+    try await Task.sleep(nanoseconds: 920_000_000)
+    try require(detectionCount == pausedCount, "关闭全屏隐藏偏好后仍在轮询")
+    preferences.hideNotchInFullScreen = true
+    try require(notch.isSuppressedByFullScreen && !notch.notchPanel.isVisible
+                && PreferencesStore(defaults: defaults).hideNotchInFullScreen, "重新开启偏好未立即按当前全屏状态生效")
+    isFullScreen = false
+    try await Task.sleep(nanoseconds: 940_000_000)
+    try require(!notch.isSuppressedByFullScreen && notch.notchPanel.isVisible, "未收到切屏事件时，轮询未恢复退出全屏后的刘海")
+    notch.handlePointer(at: outside)
+    notch.handlePointer(at: inside)
+    isFullScreen = true
+    workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    try await Task.sleep(nanoseconds: 240_000_000)
+    try require(!controller.isVisible && !notch.relayPanel.isVisible, "进入全屏时未取消已排队的悬停展开")
+    notch.isEnabled = false
+    isFullScreen = false
+    let disabledCount = detectionCount
+    workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+    try await Task.sleep(nanoseconds: 920_000_000)
+    try require(!notch.notchPanel.isVisible && detectionCount == disabledCount, "用户关闭刘海后仍运行检测或自动显示")
+    notch.isEnabled = true
+    try require(notch.notchPanel.isVisible, "退出全屏后启用刘海未恢复显示")
+    notch.relayModel.isPinned = false
+
+    try await testRelayDragAndPruning(notch: notch, directory: directory, sourceA: sourceA, sourceB: sourceB)
     controller.showExpanded(destination: .home)
     try await verifyAppearance(controller.panel, preferences: controller.preferences)
 }
@@ -1094,7 +1368,7 @@ func runTests() async throws {
     try await testQuotaPageRefresh(directory: directory)
     try await testModulePreferences(directory: directory)
     try require(UserDefaults.standard.string(forKey: "island.lastDestination") == standardDestinationBefore, "面板自检污染了用户默认偏好 island.lastDestination")
-    print("PASS: 刘海几何与多屏定位；悬停开关、防误触、移入内容区、快速重开、中转面板；笔记保存与中文输入；窗口缩放；主窗与小兜双主题及跟随系统；按需加载、监听生命周期、额度页显示时刷新过期快照、剪贴板增量一致性、资料库快捷键与保存转页；模块开关、导航回落、资源释放与首页布局保留")
+    print("PASS: 刘海几何与多屏全屏抑制、恢复和快捷键；悬停开关、防误触、移入内容区、快速重开；文件中转引用、安全拖出及旧版兼容；笔记保存与中文输入；窗口缩放；主窗与小兜双主题及跟随系统；按需加载、监听生命周期、额度页显示时刷新过期快照、剪贴板增量一致性、资料库快捷键与保存转页；模块开关、导航回落、资源释放与首页布局保留")
 }
 
 try await runTests()

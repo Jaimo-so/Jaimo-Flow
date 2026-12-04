@@ -137,6 +137,9 @@ struct SettingsView: View {
                                     .controlSize(.small)
                                     .tint(theme.accent)
                             }
+                            rowDivider(theme)
+                            moduleToggle("全屏时隐藏顶部刘海", isOn: $preferences.hideNotchInFullScreen, theme: theme)
+                            settingsNote("任意屏幕进入视频或应用全屏时隐藏顶部刘海并暂停触发。仍可使用 ⌥Space 唤起工具站。", theme: theme)
                         }
 
                         navigationSettings(theme)
