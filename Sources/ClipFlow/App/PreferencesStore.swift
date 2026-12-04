@@ -51,6 +51,7 @@ final class PreferencesStore: ObservableObject {
         static let workspaceSize = "island.workspaceSize"
         static let navigationDisplayStyle = "navigation.displayStyle"
         static let appearance = "appearance"
+        static let hideNotchInFullScreen = "topNotch.hideInFullScreen"
         static let terminalEnabled = "module.terminalEnabled"
         static let recordingEnabled = "module.recordingEnabled"
         static let mirrorEnabled = "module.mirrorEnabled"
@@ -69,6 +70,10 @@ final class PreferencesStore: ObservableObject {
 
     @Published var appearance: FlowAppearance {
         didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) }
+    }
+
+    @Published var hideNotchInFullScreen: Bool {
+        didSet { defaults.set(hideNotchInFullScreen, forKey: Key.hideNotchInFullScreen) }
     }
 
     var terminalEnabled: Bool {
@@ -156,6 +161,7 @@ final class PreferencesStore: ObservableObject {
         self.defaults = defaults
         defaults.register(defaults: [
             Key.closeAfterCopy: true,
+            Key.hideNotchInFullScreen: true,
             Key.terminalEnabled: true,
             Key.recordingEnabled: true,
             Key.mirrorEnabled: true,
@@ -163,6 +169,7 @@ final class PreferencesStore: ObservableObject {
         ])
         closeAfterCopy = defaults.bool(forKey: Key.closeAfterCopy)
         appearance = FlowAppearance(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? .system
+        hideNotchInFullScreen = defaults.bool(forKey: Key.hideNotchInFullScreen)
         recordingEnabled = defaults.bool(forKey: Key.recordingEnabled)
         mirrorEnabled = defaults.bool(forKey: Key.mirrorEnabled)
         navigationDisplayStyle = NavigationDisplayStyle(

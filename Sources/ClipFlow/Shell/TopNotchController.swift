@@ -44,16 +44,17 @@ private final class TopNotchAppearance: ObservableObject {
 
 @MainActor
 final class TopNotchController: NSObject {
-    private let defaults: UserDefaults
     private let panelController: PanelController
+    private let fullScreenDetector: () -> Bool
     let relayModel: FileRelayModel
     let notchPanel: TopNotchPanel
     let relayPanel: FileRelayPanel
     private let appearance = TopNotchAppearance()
     private var globalPointerMonitor: Any?
     private var localPointerMonitor: Any?
-    private var screenObserver: NSObjectProtocol?
-    private var wakeObserver: NSObjectProtocol?
+    private var displayObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var fullScreenPollingTimer: Timer?
+    private var fullScreenPreferenceObserver: AnyCancellable?
     private var pendingOpen: DispatchWorkItem?
     private var pendingClose: DispatchWorkItem?
     private var relayPresented = false
@@ -62,25 +63,29 @@ final class TopNotchController: NSObject {
     private var isDraggingFiles = false
     private var dragOpenedRelay = false
     private var contextMenuOpen = false
+    private weak var notchMenu: NSMenu?
     private var running = false
+    private(set) var isSuppressedByFullScreen = false
     private var idleDragChangeCount: Int
     private var lastPointerLocation = NSPoint.zero
     private var itemsObserver: AnyCancellable?
     private var dragOutObserver: AnyCancellable?
 
+    private var canTrigger: Bool { running && isEnabled && !isSuppressedByFullScreen }
+
     var isEnabled: Bool {
-        get { defaults.object(forKey: "topNotch.isEnabled") as? Bool ?? true }
+        get { panelController.preferences.defaults.object(forKey: "topNotch.isEnabled") as? Bool ?? true }
         set {
-            defaults.set(newValue, forKey: "topNotch.isEnabled")
+            panelController.preferences.defaults.set(newValue, forKey: "topNotch.isEnabled")
             newValue ? showIfEnabled() : hide()
         }
     }
 
     init(panelController: PanelController, relayModel: FileRelayModel? = nil,
-         defaults: UserDefaults = .standard, monitorsPointer: Bool = true) {
+         monitorsPointer: Bool = true, fullScreenDetector: (() -> Bool)? = nil) {
         self.panelController = panelController
         self.relayModel = relayModel ?? FileRelayModel()
-        self.defaults = defaults
+        self.fullScreenDetector = fullScreenDetector ?? { TopNotchFullScreenDetector.current() }
         idleDragChangeCount = NSPasteboard(name: .drag).changeCount
         notchPanel = TopNotchPanel(contentRect: NSRect(x: 0, y: 0, width: 164, height: 24),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -97,16 +102,24 @@ final class TopNotchController: NSObject {
             self.idleDragChangeCount = NSPasteboard(name: .drag).changeCount
         }
         if monitorsPointer { installPointerMonitors() }
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshPosition() }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for (center, name, allowDuringFileDrag) in [
+            (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification, false),
+            (workspaceCenter, NSWorkspace.activeSpaceDidChangeNotification, true),
+            (workspaceCenter, NSWorkspace.didActivateApplicationNotification, false),
+            (workspaceCenter, NSWorkspace.didWakeNotification, false)
+        ] {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.updateFullScreenVisibility(reposition: true, allowDuringFileDrag: allowDuringFileDrag)
+                }
+            }
+            displayObservers.append((center, observer))
         }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshPosition() }
-        }
+        fullScreenPreferenceObserver = panelController.preferences.$hideNotchInFullScreen
+            .removeDuplicates().dropFirst().sink { [weak self] enabled in
+                self?.updateFullScreenVisibility(hideInFullScreen: enabled, allowDuringFileDrag: true)
+            }
     }
 
     deinit {
@@ -114,20 +127,77 @@ final class TopNotchController: NSObject {
         pendingClose?.cancel()
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
-        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
-        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        for (center, observer) in displayObservers { center.removeObserver(observer) }
+        fullScreenPollingTimer?.invalidate()
     }
 
     func showIfEnabled() {
         guard isEnabled else { return }
         running = true
-        refreshPosition()
-        notchPanel.orderFrontRegardless()
+        updateFullScreenVisibility(reposition: true, allowDuringFileDrag: true)
     }
 
     func hide() {
         running = false
+        isSuppressedByFullScreen = false
+        stopFullScreenPolling()
+        concealNotch()
+    }
+
+    private func hasActiveIncomingFileDrag() -> Bool {
+        guard (NSEvent.pressedMouseButtons & 1) != 0, !relayModel.isDraggingOut else { return false }
+        let pasteboard = NSPasteboard(name: .drag)
+        return pasteboard.changeCount != idleDragChangeCount && pasteboard.availableType(from: [.fileURL]) != nil
+    }
+
+    private func updateFullScreenVisibility(
+        hideInFullScreen: Bool? = nil,
+        reposition: Bool = false,
+        allowDuringFileDrag: Bool = false
+    ) {
+        guard running, isEnabled else { return }
+        let shouldDetect = hideInFullScreen ?? panelController.preferences.hideNotchInFullScreen
+        if shouldDetect {
+            if fullScreenPollingTimer == nil {
+                let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateFullScreenVisibility() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                fullScreenPollingTimer = timer
+            }
+        } else {
+            stopFullScreenPolling()
+        }
+        let wasSuppressed = isSuppressedByFullScreen
+        let activeFileDrag = isDraggingFiles || dragOpenedRelay || relayModel.isDraggingOut || hasActiveIncomingFileDrag()
+        if !allowDuringFileDrag && !wasSuppressed && activeFileDrag {
+            if reposition { refreshPosition() }
+            return
+        }
+        isSuppressedByFullScreen = shouldDetect && fullScreenDetector()
+        if isSuppressedByFullScreen {
+            if !wasSuppressed { concealNotch() }
+        } else if wasSuppressed || !notchPanel.isVisible {
+            refreshPosition()
+            if wasSuppressed {
+                requiresPointerExit = notchPanel.frame.contains(NSEvent.mouseLocation)
+                idleDragChangeCount = NSPasteboard(name: .drag).changeCount
+            }
+            notchPanel.orderFrontRegardless()
+        } else if reposition {
+            refreshPosition()
+        }
+    }
+
+    private func stopFullScreenPolling() {
+        fullScreenPollingTimer?.invalidate()
+        fullScreenPollingTimer = nil
+    }
+
+    private func concealNotch() {
         cancelPendingTransitions()
+        notchMenu?.cancelTrackingWithoutAnimation()
+        finishIncomingDrop()
         hideRelay(animated: false)
         notchPanel.orderOut(nil)
     }
@@ -164,10 +234,10 @@ final class TopNotchController: NSObject {
         hosting.onPointerChanged = { [weak self] in self?.handlePointer(at: NSEvent.mouseLocation) }
         hosting.onClick = { [weak self] in self?.handleNotchClick(at: NSEvent.mouseLocation) }
         hosting.onRightClick = { [weak self] event in self?.showContextMenu(for: event) }
-        hosting.canAcceptDrop = { [weak self] in self?.relayModel.isDraggingOut == false }
+        hosting.canAcceptDrop = { [weak self] in self?.canReceiveDrop == true }
         hosting.onFileDropTargetChanged = { [weak self] targeted in
-            guard let self else { return }
-            let active = targeted && !self.relayModel.isDraggingOut
+            guard let self, self.canTrigger else { return }
+            let active = targeted && self.canReceiveDrop
             self.isDraggingFiles = active
             self.relayModel.isDropTargeted = active
             self.cancelPendingTransitions()
@@ -177,9 +247,10 @@ final class TopNotchController: NSObject {
             }
         }
         hosting.onFileDrop = { [weak self] urls in
-            self?.relayModel.add(urls: urls)
-            self?.finishIncomingDrop()
-            self?.showRelay()
+            guard let self, self.canReceiveDrop else { return }
+            self.relayModel.add(urls: urls)
+            self.finishIncomingDrop()
+            self.showRelay()
         }
         notchPanel.contentView = hosting
 
@@ -196,20 +267,23 @@ final class TopNotchController: NSObject {
             }
         ))
         relay.onDropTarget = { [weak self] targeted in
-            guard let self else { return }
-            self.isDraggingFiles = targeted && !self.relayModel.isDraggingOut
-            self.relayModel.isDropTargeted = targeted && !self.relayModel.isDraggingOut
+            guard let self, self.canTrigger else { return }
+            self.isDraggingFiles = targeted && self.canReceiveDrop
+            self.relayModel.isDropTargeted = self.isDraggingFiles
         }
-        relay.canAcceptDrop = { [weak self] in self?.relayModel.isDraggingOut == false }
+        relay.canAcceptDrop = { [weak self] in self?.canReceiveDrop == true }
         relay.onDrop = { [weak self] urls in
-            self?.relayModel.add(urls: urls)
-            self?.finishIncomingDrop()
+            guard let self, self.canReceiveDrop else { return }
+            self.relayModel.add(urls: urls)
+            self.finishIncomingDrop()
         }
         relayPanel.contentView = relay
     }
 
+    private var canReceiveDrop: Bool { canTrigger && !relayModel.isDraggingOut }
+
     private func refreshPosition() {
-        guard running, isEnabled else { return }
+        guard canTrigger else { return }
         // The built-in display is the stable home for the notch on a MacBook;
         // an external-only setup uses the primary display.
         let screen = NSScreen.screens.first { screen in
@@ -242,6 +316,7 @@ final class TopNotchController: NSObject {
     func handleEscape() { hideRelay() }
 
     func handleNotchClick(at point: NSPoint) {
+        guard canTrigger else { return }
         if isOverBadge(point) { showRelay() } else { openWorkspace() }
     }
 
@@ -250,7 +325,7 @@ final class TopNotchController: NSObject {
     }
 
     func handleFileDrag(at point: NSPoint, hasFiles: Bool) {
-        guard running, isEnabled, !relayModel.isDraggingOut else { return }
+        guard canReceiveDrop else { return }
         let zone = notchPanel.frame.insetBy(dx: -24, dy: -20)
         if hasFiles && zone.contains(point) {
             relayModel.isDropTargeted = true
@@ -271,6 +346,7 @@ final class TopNotchController: NSObject {
     }
 
     private func handleEvent(_ event: NSEvent) {
+        guard canTrigger else { return }
         let point = NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDragged, .leftMouseUp:
@@ -286,6 +362,7 @@ final class TopNotchController: NSObject {
     }
 
     func handlePointerEvent(type: NSEvent.EventType, at point: NSPoint, dragChangeCount: Int, hasFileURL: Bool) {
+        guard canTrigger else { return }
         if type == .leftMouseDragged {
             let incoming = !relayModel.isDraggingOut && dragChangeCount != idleDragChangeCount && hasFileURL
             handleFileDrag(at: point, hasFiles: incoming)
@@ -301,8 +378,8 @@ final class TopNotchController: NSObject {
     }
 
     func handlePointer(at point: NSPoint) {
+        guard canTrigger, !contextMenuOpen, !isDraggingFiles else { return }
         lastPointerLocation = point
-        guard running, isEnabled, !contextMenuOpen, !isDraggingFiles else { return }
         let overNotch = notchPanel.frame.contains(point)
         if !overNotch { requiresPointerExit = false }
         let overWorkspace = panelController.isVisible && (panelController.panel.frame.insetBy(dx: -6, dy: -6).contains(point)
@@ -348,6 +425,7 @@ final class TopNotchController: NSObject {
     }
 
     @objc private func openWorkspace() {
+        guard canTrigger else { return }
         cancelPendingTransitions()
         hideRelay(animated: false)
         guard !panelController.isVisible else { return }
@@ -355,12 +433,15 @@ final class TopNotchController: NSObject {
     }
 
     @objc func showRelay() {
+        guard canTrigger else { return }
         cancelPendingTransitions()
         if panelController.isVisible {
             panelController.hide()
             guard !panelController.isVisible else { return }
         }
         guard let screen = notchPanel.screen ?? NSScreen.screens.first else { return }
+        relayModel.pruneMissingItems()
+        if !relayPresented { relayModel.refreshLoadedThumbnails() }
         positionRelay(on: screen)
         relayGeneration += 1
         let wasVisible = relayPresented
@@ -396,8 +477,14 @@ final class TopNotchController: NSObject {
         relayPresented = false
         relayPanel.ignoresMouseEvents = true
         appearance.expanded = panelController.isVisible
+        if !animated {
+            relayPanel.orderOut(nil)
+            relayPanel.alphaValue = 1
+            relayPanel.ignoresMouseEvents = false
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : FlowMotion.windowOut
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : FlowMotion.windowOut
             relayPanel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
@@ -410,13 +497,16 @@ final class TopNotchController: NSObject {
     }
 
     private func showContextMenu(for event: NSEvent) {
+        guard canTrigger else { return }
         contextMenuOpen = true
         cancelPendingTransitions()
         defer {
+            notchMenu = nil
             contextMenuOpen = false
             handlePointer(at: NSEvent.mouseLocation)
         }
         let menu = NSMenu()
+        notchMenu = menu
         for (title, action) in [("打开 Jaimo Flow 工具站", #selector(openWorkspace)),
                                 ("打开文件中转站", #selector(showRelay)),
                                 ("偏好设置…", #selector(openSettings))] {
@@ -441,6 +531,7 @@ final class TopNotchController: NSObject {
     }
 
     @objc private func openSettings() {
+        guard canTrigger else { return }
         openWorkspace()
         panelController.show(openSettings: true)
     }
@@ -551,11 +642,12 @@ private final class TopNotchHostingView<Content: View>: NSHostingView<Content> {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard canAcceptDrop?() != false, !fileURLs(from: sender).isEmpty else { return [] }
         onFileDropTargetChanged?(true)
-        return .copy
+        return .generic
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { onFileDropTargetChanged?(false); onPointerChanged?() }
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { canAcceptDrop?() != false && !fileURLs(from: sender).isEmpty }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard canAcceptDrop?() != false else { return false }
         let urls = fileURLs(from: sender)
         onFileDropTargetChanged?(false)
         guard !urls.isEmpty else { return false }
@@ -578,11 +670,14 @@ private final class RelayHostingView<Content: View>: NSHostingView<Content> {
         sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard canAcceptDrop?() != false, !urls(sender).isEmpty else { return [] }; onDropTarget?(true); return .copy
+        guard canAcceptDrop?() != false, !urls(sender).isEmpty else { return [] }
+        onDropTarget?(true)
+        return .generic
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { onDropTarget?(false) }
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { canAcceptDrop?() != false && !urls(sender).isEmpty }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard canAcceptDrop?() != false else { return false }
         let values = urls(sender); onDropTarget?(false); guard !values.isEmpty else { return false }; onDrop?(values); return true
     }
 }

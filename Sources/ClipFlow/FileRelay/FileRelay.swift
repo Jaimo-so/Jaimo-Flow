@@ -1,5 +1,6 @@
 import AppKit
 import ClipFlowKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import QuickLookThumbnailing
@@ -8,35 +9,53 @@ import Quartz
 struct FileRelayItem: Codable, Identifiable, Equatable {
     let id: UUID
     let originalName: String
-    let relativePath: String
+    var relativePath: String? = nil
+    var sourcePath: String? = nil
+    var bookmarkData: Data? = nil
     let isDirectory: Bool
     let byteSize: Int64
     let addedAt: Date
 }
 
+struct RelayDraggedFile {
+    let item: FileRelayItem
+    let originalURL: URL
+}
+
 @MainActor
 final class FileRelayModel: ObservableObject {
+    private struct ThumbnailSource: Equatable {
+        let url: URL
+        let modifiedAt: Date?
+        let size: Int?
+    }
+
     @Published private(set) var items: [FileRelayItem] = []
     @Published private(set) var isImporting = false
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        didSet {
+            errorWork?.cancel()
+            errorWork = nil
+            guard errorMessage != nil else { return }
+            let work = DispatchWorkItem { [weak self] in self?.errorMessage = nil }
+            errorWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        }
+    }
+    private var errorWork: DispatchWorkItem?
     @Published var statusMessage: String?
     private var statusWork: DispatchWorkItem?
     @Published var isDropTargeted = false
     @Published var isPinned = false
     @Published var isDraggingOut = false
-    @Published var removeAfterDrag: Bool {
-        didSet { defaults.set(removeAfterDrag, forKey: "fileRelay.removeAfterDrag") }
-    }
     @Published private(set) var thumbnails: [UUID: NSImage] = [:]
-    private let defaults: UserDefaults
+    private var thumbnailSources: [UUID: ThumbnailSource] = [:]
 
     private let rootURL: URL
     private let indexStore: JSONFileStore<[FileRelayItem]>
     private var pendingImports: [[URL]] = []
 
-    init(rootURL: URL? = nil, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.removeAfterDrag = defaults.bool(forKey: "fileRelay.removeAfterDrag")
+    init(rootURL: URL? = nil) {
         let baseURL = rootURL ?? FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -48,16 +67,36 @@ final class FileRelayModel: ObservableObject {
         load()
     }
 
-    var totalByteSize: Int64 {
-        items.reduce(0) { $0 + $1.byteSize }
+    func resolvedURL(for item: FileRelayItem) -> URL? {
+        let fileManager = FileManager.default
+        if let path = item.sourcePath {
+            if let bookmark = item.bookmarkData {
+                var stale = false
+                if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                      relativeTo: nil, bookmarkDataIsStale: &stale),
+                   fileManager.fileExists(atPath: url.path) {
+                    return url.standardizedFileURL
+                }
+            }
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            return fileManager.fileExists(atPath: url.path) ? url : nil
+        }
+        guard let url = legacyURL(for: item), fileManager.fileExists(atPath: url.path) else { return nil }
+        return url
     }
 
-    var storageSummary: String {
-        ByteCountFormatter.string(fromByteCount: totalByteSize, countStyle: .file)
+    private func legacyURL(for item: FileRelayItem) -> URL? {
+        guard item.sourcePath == nil, let path = item.relativePath,
+              path == item.id.uuidString + "/" + item.originalName,
+              !item.originalName.isEmpty, !item.originalName.contains("/"),
+              item.originalName != ".", item.originalName != ".." else { return nil }
+        return rootURL.appendingPathComponent(path)
     }
 
-    func storedURL(for item: FileRelayItem) -> URL {
-        rootURL.appendingPathComponent(item.relativePath)
+    func pruneMissingItems() {
+        let missing = items.filter { resolvedURL(for: $0) == nil }
+        guard !missing.isEmpty else { return }
+        discard(missing, deleteLegacyFile: false)
     }
 
     func add(urls: [URL]) {
@@ -72,13 +111,22 @@ final class FileRelayModel: ObservableObject {
         guard !isImporting, !pendingImports.isEmpty else { return }
         let accepted = pendingImports.removeFirst()
         isImporting = true
-        let rootURL = rootURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Self.importFiles(accepted, into: rootURL)
+            let result = Self.validateSources(accepted)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.items.insert(contentsOf: result.items, at: 0)
-                if !result.items.isEmpty { self.persist() }
+                var knownPaths = Set(self.items.compactMap { item -> String? in
+                    guard let sourcePath = item.sourcePath else { return nil }
+                    return self.resolvedURL(for: item)?.path ?? sourcePath
+                })
+                let added = result.items.filter { item in
+                    guard let path = item.sourcePath else { return false }
+                    return knownPaths.insert(path).inserted
+                }
+                if !added.isEmpty {
+                    self.items.insert(contentsOf: added, at: 0)
+                    self.persist()
+                }
                 if !result.errors.isEmpty {
                     let failure = "部分文件无法导入：" + result.errors.joined(separator: "；")
                     self.errorMessage = [self.errorMessage, failure].compactMap { $0 }.joined(separator: "；")
@@ -90,50 +138,75 @@ final class FileRelayModel: ObservableObject {
     }
 
     func remove(_ item: FileRelayItem) {
-        let containerURL = rootURL.appendingPathComponent(item.id.uuidString, isDirectory: true)
-        do {
-            if FileManager.default.fileExists(atPath: containerURL.path) {
-                try FileManager.default.removeItem(at: containerURL)
-            }
-            items.removeAll { $0.id == item.id }
-            thumbnails.removeValue(forKey: item.id)
-            persist()
-        } catch {
-            errorMessage = "无法移除「\(item.originalName)」：\(error.localizedDescription)"
-        }
+        discard([item], deleteLegacyFile: true)
     }
 
     func clearAll() {
-        var remaining: [FileRelayItem] = []
-        var lastError: Error?
-        for item in items {
-            let containerURL = rootURL.appendingPathComponent(item.id.uuidString, isDirectory: true)
+        errorMessage = nil
+        discard(items, deleteLegacyFile: true)
+    }
+
+    func finishDrag(_ draggedFiles: [RelayDraggedFile], operation: NSDragOperation) {
+        isDraggingOut = false
+        guard !operation.isEmpty else { return }
+        let completed = draggedFiles.filter { file in
+            operation.contains(.move) || !FileManager.default.fileExists(atPath: file.originalURL.path)
+        }
+        discard(completed.map(\.item), deleteLegacyFile: false)
+    }
+
+    private func discard(_ discarded: [FileRelayItem], deleteLegacyFile: Bool) {
+        let ids = Set(discarded.map(\.id))
+        var removed: Set<UUID> = []
+        var errors: [String] = []
+        for item in items where ids.contains(item.id) {
             do {
-                if FileManager.default.fileExists(atPath: containerURL.path) {
-                    try FileManager.default.removeItem(at: containerURL)
-                }
+                if let url = legacyURL(for: item) { try cleanLegacyContainer(at: url, deleteFile: deleteLegacyFile) }
+                removed.insert(item.id)
             } catch {
-                remaining.append(item)
-                lastError = error
+                errors.append("无法移除「\(item.originalName)」：\(error.localizedDescription)")
+                if !deleteLegacyFile { removed.insert(item.id) }
             }
         }
-        items = remaining
-        let remainingIDs = Set(remaining.map(\.id))
-        thumbnails = thumbnails.filter { remainingIDs.contains($0.key) }
-        persist()
-        if let lastError {
-            errorMessage = "部分文件无法清空：\(lastError.localizedDescription)"
-        } else {
-            errorMessage = nil
+        if !removed.isEmpty {
+            items.removeAll { removed.contains($0.id) }
+            for id in removed {
+                thumbnails.removeValue(forKey: id)
+                thumbnailSources.removeValue(forKey: id)
+            }
+            persist()
+        }
+        if !errors.isEmpty {
+            errorMessage = ([errorMessage].compactMap { $0 } + errors).joined(separator: "；")
         }
     }
 
-    func copy(_ item: FileRelayItem) {
-        let url = storedURL(for: item)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            errorMessage = "文件副本已经不存在，请移除此记录"
-            return
+    private func cleanLegacyContainer(at url: URL, deleteFile: Bool) throws {
+        let container = url.deletingLastPathComponent()
+        if deleteFile,
+           let values = try? container.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+           values.isDirectory == true, values.isSymbolicLink != true {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile { }
         }
+        // After a drag, even a legacy directory may contain the user's new destination.
+        // rmdir can only remove an empty directory.
+        if rmdir(container.path) != 0, ![ENOENT, ENOTEMPTY, EEXIST, ENOTDIR].contains(errno) {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    func requireFileURL(for item: FileRelayItem) -> URL? {
+        guard let url = resolvedURL(for: item) else {
+            errorMessage = "「\(item.originalName)」已经不存在，请移除此记录"
+            return nil
+        }
+        return url
+    }
+
+    func copy(_ item: FileRelayItem) {
+        guard let url = requireFileURL(for: item) else { return }
         NSPasteboard.general.clearContents()
         if NSPasteboard.general.writeObjects([url as NSURL]) {
             errorMessage = nil
@@ -152,23 +225,28 @@ final class FileRelayModel: ObservableObject {
     }
 
     func thumbnail(for item: FileRelayItem) {
-        guard thumbnails[item.id] == nil else { return }
-        let request = QLThumbnailGenerator.Request(fileAt: storedURL(for: item), size: CGSize(width: 96, height: 70), scale: 2, representationTypes: .thumbnail)
+        guard let url = resolvedURL(for: item) else { return }
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let source = ThumbnailSource(url: url, modifiedAt: values?.contentModificationDate, size: values?.fileSize)
+        guard thumbnailSources[item.id] != source else { return }
+        thumbnailSources[item.id] = source
+        thumbnails.removeValue(forKey: item.id)
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 96, height: 70), scale: 2, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
             guard let image = representation?.nsImage else { return }
             DispatchQueue.main.async {
-                guard let self, self.items.contains(where: { $0.id == item.id }) else { return }
+                guard let self, self.thumbnailSources[item.id] == source else { return }
                 self.thumbnails[item.id] = image
             }
         }
     }
 
+    func refreshLoadedThumbnails() {
+        for item in items where thumbnailSources[item.id] != nil { thumbnail(for: item) }
+    }
+
     func reveal(_ item: FileRelayItem) {
-        let url = storedURL(for: item)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            errorMessage = "文件副本已经不存在，请移除此记录"
-            return
-        }
+        guard let url = requireFileURL(for: item) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
@@ -176,9 +254,8 @@ final class FileRelayModel: ObservableObject {
         do {
             try indexStore.prepareDirectory()
             guard indexStore.exists else { return }
-            items = try indexStore.load()
-                .filter { FileManager.default.fileExists(atPath: storedURL(for: $0).path) }
-                .sorted { $0.addedAt > $1.addedAt }
+            items = try indexStore.load().sorted { $0.addedAt > $1.addedAt }
+            pruneMissingItems()
         } catch {
             errorMessage = "无法读取文件中转站：\(error.localizedDescription)"
         }
@@ -192,46 +269,36 @@ final class FileRelayModel: ObservableObject {
         }
     }
 
-    nonisolated private static func importFiles(
-        _ urls: [URL], into rootURL: URL
-    ) -> (items: [FileRelayItem], errors: [String]) {
+    nonisolated private static func validateSources(_ urls: [URL]) -> (items: [FileRelayItem], errors: [String]) {
+        let fileManager = FileManager.default
         var imported: [FileRelayItem] = []
         var errors: [String] = []
-        for sourceURL in urls {
-            let id = UUID()
-            let containerURL = rootURL.appendingPathComponent(id.uuidString, isDirectory: true)
+        for source in urls {
+            let url = source.standardizedFileURL
+            let name = url.lastPathComponent
+            guard fileManager.fileExists(atPath: url.path) else {
+                errors.append("「\(name)」不存在")
+                continue
+            }
             do {
-                try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
-                let destinationURL = containerURL.appendingPathComponent(sourceURL.lastPathComponent)
-                try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
-                let values = try sourceURL.resourceValues(forKeys: [.isDirectoryKey])
-                imported.append(FileRelayItem(id: id, originalName: sourceURL.lastPathComponent,
-                    relativePath: id.uuidString + "/" + sourceURL.lastPathComponent,
-                    isDirectory: values.isDirectory == true, byteSize: byteSize(at: destinationURL), addedAt: Date()))
+                let values = try url.resourceValues(forKeys: [
+                    .isDirectoryKey, .fileSizeKey, .volumeIsReadOnlyKey, .isVolumeKey, .isUserImmutableKey, .isSystemImmutableKey
+                ])
+                guard values.volumeIsReadOnly != true, values.isVolume != true,
+                      values.isUserImmutable != true, values.isSystemImmutable != true,
+                      fileManager.isWritableFile(atPath: url.deletingLastPathComponent().path) else {
+                    errors.append("「\(name)」无法移动，请检查所在磁盘或目录的权限")
+                    continue
+                }
+                let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+                imported.append(FileRelayItem(id: UUID(), originalName: name, sourcePath: url.path, bookmarkData: bookmark,
+                                             isDirectory: values.isDirectory == true, byteSize: Int64(values.fileSize ?? 0),
+                                             addedAt: Date()))
             } catch {
-                try? FileManager.default.removeItem(at: containerURL)
-                errors.append("\(sourceURL.lastPathComponent)：\(error.localizedDescription)")
+                errors.append("「\(name)」无法读取：\(error.localizedDescription)")
             }
         }
         return (imported, errors)
-    }
-
-    nonisolated private static func byteSize(at url: URL) -> Int64 {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .totalFileAllocatedSizeKey]
-        if let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true {
-            return Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-        }
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles]
-        ) else { return 0 }
-        var total: Int64 = 0
-        for case let child as URL in enumerator {
-            guard let values = try? child.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
-            total += Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-        }
-        return total
     }
 }
 
@@ -270,11 +337,13 @@ struct RelayDragHandle: NSViewRepresentable {
 }
 
 final class RelayDragView: NSView, NSDraggingSource {
+    static let sourceOperations: NSDragOperation = [.move, .copy]
+
     weak var model: FileRelayModel?
     var items: [FileRelayItem] = []
     var onContextMenuChanged: ((Bool) -> Void)?
     private var start: NSPoint?
-    private var draggedItems: [FileRelayItem] = []
+    private var draggedFiles: [RelayDraggedFile] = []
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -282,7 +351,7 @@ final class RelayDragView: NSView, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2, let model, let first = items.first {
             start = nil
-            RelayPreview.shared.show(model.storedURL(for: first))
+            if let url = model.requireFileURL(for: first) { RelayPreview.shared.show(url) }
             return
         }
         start = event.locationInWindow
@@ -322,8 +391,8 @@ final class RelayDragView: NSView, NSDraggingSource {
     }
 
     @objc private func previewFirst() {
-        guard let model, let item = items.first else { return }
-        RelayPreview.shared.show(model.storedURL(for: item))
+        guard let model, let item = items.first, let url = model.requireFileURL(for: item) else { return }
+        RelayPreview.shared.show(url)
     }
 
     @objc private func copyFirst() {
@@ -349,32 +418,33 @@ final class RelayDragView: NSView, NSDraggingSource {
         guard let start, hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3,
               let model, !items.isEmpty else { return }
         self.start = nil
-        let existingItems = items.filter { FileManager.default.fileExists(atPath: model.storedURL(for: $0).path) }
-        guard !existingItems.isEmpty else {
-            model.errorMessage = "文件副本已经不存在，请移除此记录"
-            return
+        let existingFiles = items.compactMap { item -> RelayDraggedFile? in
+            guard let url = model.requireFileURL(for: item) else { return nil }
+            return RelayDraggedFile(item: item, originalURL: url)
         }
-        if existingItems.count != items.count { model.errorMessage = "部分文件副本已经不存在，无法拖出" }
+        guard !existingFiles.isEmpty else { return }
         let point = convert(event.locationInWindow, from: nil)
-        let dragging = existingItems.enumerated().map { index, item -> NSDraggingItem in
-            let url = model.storedURL(for: item)
+        let dragging = existingFiles.enumerated().map { index, file -> NSDraggingItem in
+            let url = file.originalURL
             let drag = NSDraggingItem(pasteboardWriter: url as NSURL)
             let offset = CGFloat(min(index, 4)) * 4
             drag.setDraggingFrame(NSRect(x: point.x - 20 + offset, y: point.y - 20 - offset, width: 40, height: 40),
-                                  contents: model.thumbnails[item.id] ?? NSWorkspace.shared.icon(forFile: url.path))
+                                  contents: model.thumbnails[file.item.id] ?? NSWorkspace.shared.icon(forFile: url.path))
             return drag
         }
-        draggedItems = existingItems
+        draggedFiles = existingFiles
         model.isDraggingOut = true
         beginDraggingSession(with: dragging, event: event, source: self)
     }
 
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        Self.sourceOperations
+    }
+
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        guard let model else { return }
-        model.isDraggingOut = false
-        if !operation.isEmpty && model.removeAfterDrag { for item in draggedItems { model.remove(item) } }
-        draggedItems = []
+        let files = draggedFiles
+        draggedFiles = []
+        model?.finishDrag(files, operation: operation)
     }
 }
 
@@ -447,11 +517,26 @@ struct FileRelayPanelView: View {
                 )
                 .allowsHitTesting(false)
         )
+        .overlay(alignment: .bottom) {
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(theme.foreground)
+                    .lineLimit(2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 4)
+                    .help(error)
+            }
+        }
     }
 
     private func fileTile(_ item: FileRelayItem, theme: ClipFlowTheme) -> some View {
         let thumbnail = model.thumbnails[item.id]
-        let icon = thumbnail ?? NSWorkspace.shared.icon(forFile: model.storedURL(for: item).path)
+        let icon = thumbnail ?? model.resolvedURL(for: item).map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSImage(systemSymbolName: "doc", accessibilityDescription: nil) ?? NSImage()
 
         return VStack(spacing: 4) {
             Image(nsImage: icon)
