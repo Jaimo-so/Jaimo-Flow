@@ -81,6 +81,7 @@ struct CachedDiskImage: View {
                 Rectangle().fill(theme.chip)
             }
         }
+        .flowFeedback(image != nil, animation: FlowMotion.selection)
         .onAppear(perform: load)
     }
 

@@ -160,6 +160,7 @@ struct TerminalWorkspace: View {
         ZStack(alignment: .topTrailing) {
             TerminalView(session: session, active: active && session.isOpen && !confirmingClose)
                 .opacity(session.isOpen ? 1 : 0)
+                .flowFeedback(session.isOpen, animation: FlowMotion.selection)
                 .allowsHitTesting(session.isOpen)
                 .accessibilityHidden(!session.isOpen)
             if session.isOpen {

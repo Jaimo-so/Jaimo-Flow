@@ -37,7 +37,7 @@ struct PromptLibraryPage: View {
                         .frame(minHeight: 26)
                         .flowFilter(theme, selected: model.promptScope == scope)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FlowRowButtonStyle())
                     .focusable(false)
                     .accessibilityLabel("\(scope.title)，\(model.count(for: scope)) 条提示词")
                     .accessibilityAddTraits(model.promptScope == scope ? [.isSelected] : [])
@@ -134,6 +134,7 @@ private struct PromptListView: View {
                                         model.selectedPromptID = prompt.id
                                         onSelectRow()
                                     }
+                                    .equatable()
                                     .id(prompt.id)
                                     .onDrop(
                                         of: [UTType.text],
@@ -174,6 +175,7 @@ private struct PromptListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
+        .flowFeedback(phase, animation: FlowMotion.content)
         .accessibilityLabel("提示词列表")
     }
 
@@ -205,7 +207,11 @@ private struct PromptListView: View {
     }
 }
 
-private struct PromptRow: View {
+private struct PromptRow: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selected == rhs.selected && lhs.dropTarget == rhs.dropTarget && lhs.prompt == rhs.prompt
+    }
+
     let prompt: PromptItem
     let selected: Bool
     let dropTarget: Bool
@@ -239,6 +245,7 @@ private struct PromptRow: View {
                         if prompt.useCount > 0 {
                             Circle().frame(width: 2.5, height: 2.5).opacity(0.7)
                             Text("使用 \(prompt.useCount) 次").monospacedDigit()
+                                .flowReplacement(prompt.useCount, numeric: true)
                         }
                         if prompt.isFavorite {
                             Circle().frame(width: 2.5, height: 2.5).opacity(0.7)
@@ -277,12 +284,8 @@ private struct PromptRow: View {
         }
         .padding(.leading, 9)
         .padding(.vertical, 8)
-        .background(selected ? theme.selection : hovering ? theme.chipHigh : theme.inset,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(alignment: .leading) {
-            if selected {
-                Capsule().fill(theme.accent).frame(width: 2.5).padding(.vertical, 9).offset(x: -3)
-            }
+        .background {
+            LibraryRowHighlight(selected: selected, hovering: hovering, theme: theme)
         }
         .overlay(alignment: .top) {
             if dropTarget {
@@ -347,6 +350,7 @@ private struct PromptPreviewView: View {
             } else if let prompt = model.selectedPrompt {
                 VStack(spacing: 0) {
                     Text(prompt.title)
+                        .flowReplacement(prompt.id)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(theme.foreground)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -354,10 +358,10 @@ private struct PromptPreviewView: View {
                         .padding(.top, 16)
                         .padding(.bottom, 12)
                     ProgressiveTextView(
+                        recordID: prompt.id,
                         text: prompt.body,
                         foreground: theme.foregroundSecondary
                     )
-                    .id(prompt.id)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     Divider().overlay(theme.hairline)
@@ -407,7 +411,7 @@ private struct PromptPreviewView: View {
             .help("编辑可复用的提示词模板（⌘E），支持 {{变量}}")
 
             Button(action: model.togglePromptFavorite) {
-                Image(systemName: model.selectedPrompt?.isFavorite == true ? "star.fill" : "star")
+                FlowSymbol(model.selectedPrompt?.isFavorite == true ? "star.fill" : "star")
                     .foregroundStyle(model.selectedPrompt?.isFavorite == true ? theme.star : theme.foregroundSecondary)
                     .accessibilityHidden(true)
             }
@@ -472,14 +476,14 @@ struct PromptEditorView: View {
                                         Text(creatingNewGroup ? "新建分组" : model.promptDraftGroup)
                                             .lineLimit(1)
                                         Spacer(minLength: 8)
-                                        Image(systemName: groupPickerOpen ? "chevron.up" : "chevron.down")
+                                        FlowSymbol(groupPickerOpen ? "chevron.up" : "chevron.down")
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(theme.muted)
                                     }
                                     .frame(maxWidth: .infinity)
                                     .promptField(theme)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(FlowRowButtonStyle())
                                 .accessibilityLabel("选择提示词分组")
                                 .accessibilityValue(creatingNewGroup ? "新建分组" : model.promptDraftGroup)
                                 .accessibilityHint("展开已有分组列表")
@@ -539,6 +543,7 @@ struct PromptEditorView: View {
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 9))
                                     .shadow(color: .black.opacity(0.28), radius: 16, y: 8)
+                                    .transition(.opacity)
                                 }
 
                                 if creatingNewGroup {
@@ -547,6 +552,7 @@ struct PromptEditorView: View {
                                         .promptField(theme)
                                 }
                             }
+                            .flowFeedback(groupPickerOpen, animation: FlowMotion.selection)
                         }
 
                         labeledField("提示词正文", theme: theme) {
@@ -672,11 +678,11 @@ private struct PromptGroupOptionRow: View {
                     .foregroundStyle(theme.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(theme.accent)
-                }
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
                 if draggable {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 10.5, weight: .medium))
@@ -700,7 +706,9 @@ private struct PromptGroupOptionRow: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlowRowButtonStyle())
+        .flowFeedback(hovering)
+        .flowFeedback(selected, animation: FlowMotion.selection)
         .onHover { hovering = $0 }
         .accessibilityLabel(isCreate ? "新建分组" : title)
         .accessibilityHint(draggable ? "可拖拽调整分组顺序" : "")

@@ -131,7 +131,12 @@ private final class CaptureView: NSView, NSTextFieldDelegate {
         addTrackingArea(area); tracking = area
         super.updateTrackingAreas()
     }
-    override func mouseMoved(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil); needsDisplay = true }
+    override func mouseMoved(with event: NSEvent) {
+        // The captured scene is static until a drag. Redraw only the old and new loupe.
+        if let box = loupeFrame { setNeedsDisplay(box.insetBy(dx: -1, dy: -1)) }
+        pointer = convert(event.locationInWindow, from: nil)
+        if let box = loupeFrame { setNeedsDisplay(box.insetBy(dx: -1, dy: -1)) }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
@@ -271,9 +276,17 @@ private final class CaptureView: NSView, NSTextFieldDelegate {
         let bar = toolbarFrame()
         for (i, button) in buttons.enumerated() {
             button.isHidden = !show
+            guard show else { continue }
             button.frame = CGRect(x: bar.minX + 6 + CGFloat(i)*34, y:bar.minY + 3, width:32,height:32)
             let active = (i == 0 && tool == .rectangle) || (i == 1 && tool == .arrow) || (i == 2 && tool == .pen) || (i == 3 && tool == .highlight) || (i == 4 && tool == .mosaic) || (i == 5 && tool == .text) || (i == 6 && tool == .eraser)
-            button.layer?.backgroundColor = active ? blue.withAlphaComponent(0.18).cgColor : NSColor.clear.cgColor
+            guard let layer = button.layer else { continue }
+            let target = active ? blue.withAlphaComponent(0.18).cgColor : NSColor.clear.cgColor
+            guard layer.backgroundColor != target else { continue }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            FlowMotion.updateLayer(layer, key: "backgroundColor", to: target,
+                                   animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            CATransaction.commit()
         }
     }
     private func drawToolbar() {
@@ -335,12 +348,16 @@ private final class CaptureView: NSView, NSTextFieldDelegate {
         return hexColor ? String(format:"#%02X%02X%02X",r,g,b) : "\(r),  \(g),  \(b)"
     }
     private func copyColor() { let p = NSPasteboard.general; p.clearContents(); p.setString(colorString(), forType:.string) }
-    private func drawLoupe(context: CGContext) {
-        guard bounds.contains(pointer), editor == nil else { return }
+    private var loupeFrame: CGRect? {
+        guard bounds.contains(pointer), editor == nil else { return nil }
         let width: CGFloat = 180, height: CGFloat = 174
         let x = pointer.x + 22 + width < bounds.width ? pointer.x + 22 : max(0,pointer.x-width-22)
         let y = pointer.y + 22 + height < bounds.height ? pointer.y + 22 : max(0,pointer.y-height-22)
-        let box = CGRect(x:x,y:y,width:width,height:height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+    private func drawLoupe(context: CGContext) {
+        guard let box = loupeFrame else { return }
+        let x = box.minX, y = box.minY, width = box.width
         let preview = CGRect(x:x,y:y,width:width,height:112)
         NSColor.black.withAlphaComponent(0.9).setFill(); box.fill()
         let sx = CGFloat(image.width)/bounds.width, sy = CGFloat(image.height)/bounds.height

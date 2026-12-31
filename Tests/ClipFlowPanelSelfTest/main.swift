@@ -376,6 +376,9 @@ func testClipboardIncrementalUpdates(preferences: PreferencesStore, directory: U
                     "增量更新未保留收藏及 150 条普通历史")
     }
     try require(unrelatedChanges == 0, "剪贴板增量更新触发了协调器或其他资料库的观察通知")
+    try require(appModel.clipboard.count(for: .favorite) == 1, "分类计数未包含旧收藏")
+    appModel.clipboard.toggleFavorite()
+    try require(appModel.clipboard.count(for: .favorite) == 2, "修改收藏后未刷新分类计数")
 }
 
 @MainActor
@@ -499,6 +502,15 @@ func testLibraryShortcuts(directory: URL) async throws {
     try press(kVK_ANSI_N, "n", modifiers: .command)
     try require(model.prompts.editingPromptID == nil && model.prompts.promptEditorOpen, "⌘N 未打开新建提示词")
     try press(kVK_Escape, "\u{1b}")
+
+    preferences.closeAfterCopy = true
+    var staleClose = false
+    model.onRequestClose = { staleClose = true }
+    model.finishCopy(message: "测试收起")
+    controller.hide()
+    controller.showExpanded()
+    try await Task.sleep(nanoseconds: 1_650_000_000)
+    try require(!staleClose, "复制后的旧回调尝试关闭新打开的窗口")
 }
 
 @MainActor
@@ -1035,8 +1047,50 @@ func verifyAppearance(_ panel: NSPanel, preferences: PreferencesStore) async thr
 }
 
 @MainActor
+private func testPreviewScrolling() async throws {
+    let frame = CGRect(x: 0, y: 0, width: 320, height: 225)
+    let panel = NSPanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    let preview = ProgressiveTextView.PreviewScrollView(frame: frame)
+    panel.contentView = preview
+    panel.orderFrontRegardless()
+    defer { panel.orderOut(nil) }
+    guard let document = preview.documentView as? NSTextView else {
+        throw PanelTestError.failed("缺少可选择的文本预览")
+    }
+    let source = String(repeating: "连续滚动 👨‍👩‍👧‍👦 测试，保留换行与完整字符。\r\n", count: 230) + "最后一行"
+    preview.display(source, recordID: 1, color: .labelColor)
+    try require(!document.string.isEmpty && document.string.count < source.count, "长文首屏应只载入开头")
+    let deadline = Date().addingTimeInterval(4)
+    while document.string != source && Date() < deadline {
+        document.scroll(NSPoint(x: 0, y: max(0, document.bounds.height - preview.contentSize.height)))
+        try await Task.sleep(nanoseconds: 40_000_000)
+    }
+    try require(document.string == source, "连续滚动没有加载到长文末尾，或分块改变了原文")
+    document.setSelectedRange(NSRange(location: 1, length: 15))
+    preview.display(source, recordID: 2, color: .labelColor)
+    try await Task.sleep(nanoseconds: 80_000_000)
+    try require(preview.contentView.bounds.minY == 0 && document.selectedRange().length == 0,
+                "换到同文的另一条记录应清空选区并回到首行")
+    preview.enqueue("被跳过的记录", id: 3, color: .labelColor)
+    preview.enqueue("短内容", id: 2, color: .secondaryLabelColor)
+    try await Task.sleep(nanoseconds: 80_000_000)
+    try require(document.string == "短内容", "旧预览的待加载内容污染新文本")
+}
+
+@MainActor
 func runTests() async throws {
     _ = NSApplication.shared
+    let decoration = CALayer()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    FlowMotion.updateLayer(decoration, key: "opacity", to: Float(0), animated: true)
+    FlowMotion.updateLayer(decoration, key: "opacity", to: Float(1), animated: true)
+    let retargeted = decoration.animationKeys() == ["opacity"] && decoration.opacity == 1
+    FlowMotion.updateLayer(decoration, key: "opacity", to: Float(0), animated: false)
+    CATransaction.commit()
+    try require(retargeted, "连续改变选中状态应只保留一个最新的图层动画")
+    try require(decoration.animation(forKey: "opacity") == nil && decoration.opacity == 0,
+                "关闭动效后应立即提交目标值并移除旧动画")
     let standardDestinationBefore = UserDefaults.standard.string(forKey: "island.lastDestination")
     let suite = "ClipFlowPanelSelfTest.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -1367,6 +1421,7 @@ func runTests() async throws {
     try await testLibraryShortcuts(directory: directory)
     try await testQuotaPageRefresh(directory: directory)
     try await testModulePreferences(directory: directory)
+    try await testPreviewScrolling()
     try require(UserDefaults.standard.string(forKey: "island.lastDestination") == standardDestinationBefore, "面板自检污染了用户默认偏好 island.lastDestination")
     print("PASS: 刘海几何与多屏全屏抑制、恢复和快捷键；悬停开关、防误触、移入内容区、快速重开；文件中转引用、安全拖出及旧版兼容；笔记保存与中文输入；窗口缩放；主窗与小兜双主题及跟随系统；按需加载、监听生命周期、额度页显示时刷新过期快照、剪贴板增量一致性、资料库快捷键与保存转页；模块开关、导航回落、资源释放与首页布局保留")
 }

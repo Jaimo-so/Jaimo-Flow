@@ -37,6 +37,7 @@ struct RecordingASRSettingsView: View {
                             transcription.loadSettings()
                         }
                         Text(transcription.provider.modelHint)
+                            .flowReplacement(transcription.provider)
                             .font(.system(size: 11))
                             .foregroundStyle(theme.muted)
                     }
@@ -77,11 +78,13 @@ struct RecordingASRSettingsView: View {
 
                     if let error = transcription.settingsError {
                         Text(error)
+                            .flowReplacement(error)
                             .font(.system(size: 11.5))
                             .foregroundStyle(theme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if let message = transcription.settingsMessage {
                         Text(message)
+                            .flowReplacement(message)
                             .font(.system(size: 11.5))
                             .foregroundStyle(theme.accent)
                     }

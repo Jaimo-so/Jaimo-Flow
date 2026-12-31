@@ -204,6 +204,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             model.showToast("笔记保存失败，内容已保留，请重试关闭")
             return
         }
+        model.cancelCopyClose()
         isPresented = false
         isQuotaPageVisible = false
         resumeAfterPointerExit = preserveDialogs
@@ -228,7 +229,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         animateWorkspace(opening: false, duration: duration)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.timingFunction = FlowMotion.windowTiming(opening: false)
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
@@ -325,7 +326,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if !wasPresented { animateWorkspace(opening: true, duration: duration) }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.timingFunction = FlowMotion.windowTiming(opening: true)
             panel.animator().alphaValue = 1
         }
     }
@@ -337,19 +338,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard duration > 0 else { return }
         // Transform the rendered surface, keeping layout, resize anchors and
         // the user's saved workspace dimensions stable throughout the reveal.
-        let scale: CGFloat = 0.96
+        let scale: CGFloat = 0.982
         var tucked = CATransform3DMakeScale(scale, scale, 1)
         tucked.m41 = layer.bounds.width * (0.5 - layer.anchorPoint.x) * (1 - scale)
         let topY: CGFloat = layer.isGeometryFlipped ? 0 : layer.bounds.height
         tucked.m42 = (topY - layer.bounds.height * layer.anchorPoint.y) * (1 - scale)
-            + (layer.isGeometryFlipped ? -10 : 10)
+            + (layer.isGeometryFlipped ? -6 : 6)
         let animation = CABasicAnimation(keyPath: "transform")
         animation.fromValue = NSValue(caTransform3D: current ?? (opening ? tucked : CATransform3DIdentity))
         animation.toValue = NSValue(caTransform3D: opening ? CATransform3DIdentity : tucked)
         animation.duration = duration
-        animation.timingFunction = CAMediaTimingFunction(name: opening ? .easeOut : .easeInEaseOut)
-        animation.fillMode = .forwards
-        animation.isRemovedOnCompletion = false
+        animation.timingFunction = FlowMotion.windowTiming(opening: opening)
+        if !opening {
+            animation.fillMode = .forwards
+            animation.isRemovedOnCompletion = false
+        }
         layer.add(animation, forKey: "notchReveal")
     }
 
@@ -394,6 +397,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.maxSize = NSSize(width: visible.width - 12, height: availableHeight - 12)
     }
 
+    func windowWillStartLiveResize(_ notification: Notification) {
+        panel.contentView?.layer?.removeAnimation(forKey: "notchReveal")
+    }
+
     func windowDidResize(_ notification: Notification) {
         guard isPresented, !isApplyingPresentationFrame else { return }
         preferences.workspaceSize = panel.frame.size
@@ -425,26 +432,25 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func selectDestination(_ destination: ToolDestination) {
         guard shellModel.availableDestinations.contains(destination) else { return }
+        if destination != shellModel.destination { model.cancelCopyClose() }
         if shellModel.destination == .vibehub { shellModel.vibeHubLibrary.flush() }
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            shellModel.selectDestination(destination)
-            if destination != lastLibraryDestination {
-                switch destination {
-                case .prompts:
-                    lastLibraryDestination = destination
-                    model.focusArea = .other
-                    model.prompts.normalizePromptSelection()
-                case .clipboard:
-                    lastLibraryDestination = destination
-                    model.focusArea = .other
-                    model.clipboard.normalizeHistorySelection()
-                case .home, .applications, .vibehub, .terminal, .quota: break
-                }
+        // Inherit the disabled transaction for preference fallback, but let normal
+        // navigation animate only the indicator and the incoming surface.
+        shellModel.selectDestination(destination)
+        if destination != lastLibraryDestination {
+            switch destination {
+            case .prompts:
+                lastLibraryDestination = destination
+                model.focusArea = .other
+                model.prompts.normalizePromptSelection()
+            case .clipboard:
+                lastLibraryDestination = destination
+                model.focusArea = .other
+                model.clipboard.normalizeHistorySelection()
+            case .home, .applications, .vibehub, .terminal, .quota: break
             }
-            activateCurrentDestination()
         }
+        activateCurrentDestination()
     }
 
     private func savePromptDraft() {

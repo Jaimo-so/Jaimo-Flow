@@ -23,6 +23,7 @@ struct LibrarySearchBar: View {
                 .focused($searchFocused)
                 .accessibilityLabel(label)
                 .accessibilityHint(hint)
+            FlowClearSearch(query: $query, label: "清空搜索")
             KeyCap(text: "⌘F", muted: true)
                 .accessibilityHidden(true)
         }
@@ -121,6 +122,7 @@ struct LibraryFooter: View {
                 }
                 Spacer(minLength: 4)
                 Text(count)
+                    .flowReplacement(count, numeric: true)
                     .font(.system(size: 11))
                     .foregroundStyle(theme.muted)
                     .monospacedDigit()
@@ -176,15 +178,89 @@ struct PromptLibraryDialogs: View {
 
 struct CredentialLibraryDialogs: View {
     @ObservedObject var model: CredentialLibraryModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             if model.credentialEditorOpen {
-                CredentialEditorView(model: model).zIndex(28)
+                CredentialEditorView(model: model)
+                    .transition(.asymmetric(insertion: FlowMotion.reveal(reduceMotion: reduceMotion), removal: .identity))
+                    .zIndex(28)
             }
             if model.credentialDeleteConfirmationOpen {
-                CredentialDeleteConfirmationView(model: model).zIndex(30)
+                CredentialDeleteConfirmationView(model: model)
+                    .transition(FlowMotion.reveal(reduceMotion: reduceMotion))
+                    .zIndex(30)
             }
+        }
+        .animation(reduceMotion ? FlowMotion.reduced : FlowMotion.content, value: model.credentialEditorOpen)
+        .animation(reduceMotion ? FlowMotion.reduced : FlowMotion.content, value: model.credentialDeleteConfirmationOpen)
+    }
+}
+
+/// Keep selectable text, thumbnails and drag targets outside the transition.
+struct LibraryRowHighlight: NSViewRepresentable {
+    let selected: Bool
+    let hovering: Bool
+    let theme: ClipFlowTheme
+
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        update(view, animated: false)
+        return view
+    }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        update(view, animated: !context.environment.accessibilityReduceMotion && !context.transaction.disablesAnimations)
+    }
+
+    private func update(_ view: Surface, animated: Bool) {
+        let fill = selected ? theme.selection : hovering ? theme.chipHigh : theme.inset
+        view.setColors(fill: NSColor(fill).cgColor, accent: NSColor(theme.accent).cgColor,
+                       selected: selected, animated: animated)
+    }
+
+    /// Core Animation owns the two decorations while the row is visible.
+    /// SwiftUI does not need to repaint its selectable text on every frame.
+    final class Surface: NSView {
+        private let wash = CALayer()
+        private let indicator = CALayer()
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            wash.cornerRadius = 14
+            wash.cornerCurve = .continuous
+            indicator.cornerRadius = 1.25
+            layer?.addSublayer(wash)
+            layer?.addSublayer(indicator)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            wash.frame = bounds
+            indicator.frame = CGRect(x: -3, y: 9, width: 2.5, height: max(0, bounds.height - 18))
+            CATransaction.commit()
+        }
+
+        func setColors(fill: CGColor, accent: CGColor, selected: Bool, animated: Bool) {
+            let opacity: Float = selected ? 1 : 0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if wash.backgroundColor != fill {
+                FlowMotion.updateLayer(wash, key: "backgroundColor", to: fill, animated: animated)
+            }
+            indicator.backgroundColor = accent
+            if indicator.opacity != opacity {
+                FlowMotion.updateLayer(indicator, key: "opacity", to: opacity, animated: animated)
+            }
+            CATransaction.commit()
         }
     }
 }

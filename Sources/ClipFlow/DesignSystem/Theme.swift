@@ -43,7 +43,6 @@ struct ClipFlowTheme {
     var accentWash: Color { accent.opacity(scheme == .dark ? 0.22 : 0.12) }
     var selection: Color { accentWash }
     var skeleton: Color { foreground.opacity(0.07) }
-    var skeletonHigh: Color { foreground.opacity(0.13) }
 
     var highlight: LinearGradient {
         LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.22 : 0.98),
@@ -97,11 +96,15 @@ extension View {
 
     func flowSearchField(_ theme: ClipFlowTheme, focused: Bool) -> some View {
         flowGlass(Capsule(), fill: theme.chip, theme: theme)
-            .overlay { Capsule().strokeBorder(focused ? theme.accent : .clear).allowsHitTesting(false) }
+            .overlay {
+                Capsule().strokeBorder(theme.accent).opacity(focused ? 1 : 0)
+                    .flowFeedback(focused).allowsHitTesting(false)
+            }
     }
 
     func flowFilter(_ theme: ClipFlowTheme, selected: Bool) -> some View {
         flowGlass(Capsule(), fill: selected ? theme.selection : theme.chip, theme: theme)
+            .flowFeedback(selected, animation: FlowMotion.selection)
     }
 }
 
@@ -203,6 +206,8 @@ private struct GlassButtonBody: View {
             .modifier(FlowControlFeedback(isPressed: configuration.isPressed))
             .opacity(isEnabled ? 1 : 0.38)
             .animation(reduceMotion ? nil : FlowMotion.hover, value: hovering)
+            .flowFeedback(isEnabled)
+            .flowFeedback(isFocused)
             .onHover { hovering = $0 }
     }
 
@@ -257,6 +262,8 @@ private struct FlowIconButtonBody: View {
             .modifier(FlowControlFeedback(isPressed: configuration.isPressed))
             .opacity(isEnabled ? 1 : 0.38)
             .animation(reduceMotion ? nil : FlowMotion.hover, value: hovering)
+            .flowFeedback(isEnabled)
+            .flowFeedback(isFocused)
             .onHover { hovering = $0 }
     }
 }

@@ -8,7 +8,6 @@ struct ClipboardPage: View {
     let phase: ClipFlowPhase
     private let app: AppModel
     @Environment(\.colorScheme) private var colorScheme
-    @State private var hoveredTab: ClipFilter?
 
     init(app: AppModel, phase: ClipFlowPhase) {
         self.app = app
@@ -40,15 +39,13 @@ struct ClipboardPage: View {
                                 .foregroundStyle(model.filter == filter ? theme.foregroundSecondary : theme.muted)
                                 .monospacedDigit()
                         }
-                        .foregroundStyle(model.filter == filter || hoveredTab == filter ? theme.foreground : theme.muted)
+                        .foregroundStyle(model.filter == filter ? theme.foreground : theme.muted)
                         .padding(.horizontal, 11)
                         .frame(minHeight: 26)
-                        .background(hoveredTab == filter ? theme.chip : .clear, in: Capsule())
                         .flowFilter(theme, selected: model.filter == filter)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FlowRowButtonStyle(radius: 14))
                     .focusable(false)
-                    .onHover { hovering in hoveredTab = hovering ? filter : nil }
                     .accessibilityLabel("\(filter.title)，\(count(for: filter)) 条")
                     .accessibilityAddTraits(model.filter == filter ? [.isSelected] : [])
                 }
@@ -146,6 +143,7 @@ private struct HistoryListView: View {
                                         model.selectedID = item.id
                                         onSelectRow()
                                     }
+                                    .equatable()
                                     .id(item.id)
                                 }
                             }
@@ -164,6 +162,7 @@ private struct HistoryListView: View {
         .contentShape(Rectangle())
         .focusable(false)
         .accessibilityElement(children: .contain)
+        .flowFeedback(phase, animation: FlowMotion.content)
         .accessibilityLabel("剪贴板历史记录")
     }
 
@@ -185,7 +184,12 @@ private struct HistoryListView: View {
     }
 }
 
-private struct ClipRow: View {
+private struct ClipRow: View, Equatable {
+    // Row actions use the same model and item ID for this list's lifetime.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selected == rhs.selected && lhs.item == rhs.item
+    }
+
     let item: ClipItem
     let selected: Bool
     let action: () -> Void
@@ -218,21 +222,15 @@ private struct ClipRow: View {
                     }
                     .font(.system(size: 11))
                     .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                    .flowFeedback(item.isFavorite)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
-            .background(selected ? theme.selection : hovering ? theme.chipHigh : theme.inset,
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(alignment: .leading) {
-                if selected {
-                    Capsule()
-                        .fill(theme.accent)
-                        .frame(width: 2.5)
-                        .padding(.vertical, 9)
-                        .offset(x: -3)
-                }
+            .background {
+                LibraryRowHighlight(selected: selected, hovering: hovering, theme: theme)
             }
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
@@ -320,10 +318,10 @@ private struct PreviewView: View {
                         .accessibilityLabel(item.imageAlt ?? item.title)
                 } else {
                     ProgressiveTextView(
+                        recordID: item.id,
                         text: item.fullText ?? item.title,
                         foreground: theme.foregroundSecondary
                     )
-                    .id(item.id)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -368,7 +366,7 @@ private struct PreviewView: View {
             .disabled(model.selectedItem == nil)
 
             Button(action: model.toggleFavorite) {
-                Image(systemName: model.selectedItem?.isFavorite == true ? "star.fill" : "star")
+                FlowSymbol(model.selectedItem?.isFavorite == true ? "star.fill" : "star")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(
                         model.selectedItem?.isFavorite == true ? theme.star : theme.foregroundSecondary
@@ -481,34 +479,9 @@ private struct SkeletonRow: View {
 private struct SkeletonBlock: View {
     let cornerRadius: CGFloat
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase: CGFloat = -1
 
     var body: some View {
-        let theme = ClipFlowTheme(scheme: colorScheme)
-        GeometryReader { proxy in
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(theme.skeleton)
-                .overlay {
-                    if !reduceMotion {
-                        LinearGradient(
-                            colors: [.clear, theme.skeletonHigh, .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: proxy.size.width * 1.4)
-                        .offset(x: phase * proxy.size.width * 1.5)
-                    } else {
-                        theme.skeletonHigh
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-        }
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                phase = 1
-            }
-        }
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(ClipFlowTheme(scheme: colorScheme).skeleton)
     }
 }

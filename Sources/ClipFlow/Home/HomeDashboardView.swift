@@ -43,6 +43,8 @@ struct HomeDashboardView: View {
                     }
                 } label: {
                     Label(editingWidgets ? "完成" : "管理组件", systemImage: editingWidgets ? "checkmark" : "slider.horizontal.3")
+                        .frame(minWidth: 76)
+                        .flowReplacement(editingWidgets)
                 }
                 .buttonStyle(GlassButtonStyle(kind: editingWidgets ? .primary : .normal))
                 .fixedSize()
@@ -56,8 +58,10 @@ struct HomeDashboardView: View {
                 ScrollView(.vertical) {
                     VStack(spacing: 12) {
                         if editingWidgets && !model.restorableWidgets.isEmpty {
-                            restoreBar(theme)
-                                .transition(.opacity)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                restoreBar(theme)
+                            }
+                            .transition(.opacity)
                         }
 
                         adaptiveWidgetGrid(columns: proxy.size.width >= 840 ? 3 : proxy.size.width >= 560 ? 2 : 1, theme: theme)
@@ -153,7 +157,7 @@ struct HomeDashboardView: View {
     private func widgetCell(_ widget: HomeDashboardModel.WidgetID, theme: ClipFlowTheme) -> some View {
         if editingWidgets {
             baseWidgetCell(widget, theme: theme)
-                .opacity(draggedWidget == widget ? 0.58 : 1)
+                .opacity(draggedWidget == widget && dropTargetWidget != nil ? 0.68 : 1)
                 .overlay(alignment: .top) {
                     if dropTargetWidget == widget {
                         Capsule()
@@ -253,9 +257,10 @@ struct HomeDashboardView: View {
                 editing: editingWidgets,
                 model: model
             ) {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                TimelineView(.everyMinute) { context in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(context.date, format: .dateTime.hour().minute())
+                            .flowReplacement(context.date, numeric: true)
                             .font(.system(size: 34, weight: .semibold))
                             .monospacedDigit()
                         Text(context.date.formatted(.dateTime.year().month(.wide).day().weekday(.wide)))
@@ -331,7 +336,7 @@ struct HomeDashboardView: View {
                                     model.memoLibraryOpen = true
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Image(systemName: memo.isPinned ? "pin.fill" : "note.text")
+                                        FlowSymbol(memo.isPinned ? "pin.fill" : "note.text")
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(memo.isPinned ? theme.star : theme.muted)
                                             .frame(width: 18)
@@ -520,6 +525,7 @@ private struct IslandWidgetCard<Content: View>: View {
                 Spacer(minLength: 0)
                 if let subtitle, !editing {
                     Text(subtitle)
+                        .flowReplacement(subtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(theme.muted)
                         .lineLimit(2)
@@ -551,19 +557,10 @@ private struct IslandWidgetCard<Content: View>: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if editing, HomeWidgetRegistry.descriptor(for: widget).allowedSizes.count > 1 {
-                Button { model.stepSize(for: widget) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 28, height: 28)
+                WidgetResizeHandle { direction in
+                    model.stepSize(for: widget, direction: direction)
                 }
-                .buttonStyle(FlowIconButtonStyle())
                 .padding(7)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 8).onEnded { value in
-                        let outward = value.translation.width + value.translation.height
-                        model.stepSize(for: widget, direction: outward >= 0 ? 1 : -1)
-                    }
-                )
                 .accessibilityLabel("调整 \(title) 组件尺寸")
                 .accessibilityHint("点击扩大，或拖动手柄在可用档位之间调整")
                 .help("拖动调整组件尺寸")
@@ -572,6 +569,35 @@ private struct IslandWidgetCard<Content: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(title)组件")
         .accessibilityHint(editing ? "拖动整张组件卡片调整顺序，尺寸菜单或右下角手柄可调整大小" : "")
+    }
+}
+
+/// Keep pointer updates local. The grid only receives the snapped size on release.
+private struct WidgetResizeHandle: View {
+    let commit: (Int) -> Void
+    @GestureState private var translation = CGSize.zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let distance = (translation.width + translation.height) / 2
+        let offset = reduceMotion ? 0 : min(5, max(-5, distance))
+        Button { commit(1) } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 10, weight: .semibold))
+                .offset(x: offset, y: offset)
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(FlowIconButtonStyle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                .updating($translation) { value, state, transaction in
+                    transaction.animation = nil
+                    state = value.translation
+                }
+                .onEnded { value in
+                    commit(value.translation.width + value.translation.height >= 0 ? 1 : -1)
+                }
+        )
     }
 }
 

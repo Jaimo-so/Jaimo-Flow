@@ -42,13 +42,14 @@ Jaimo Flow：原生、本地优先的 macOS 个人工具站（菜单栏应用，
 | 打包 DMG | `./Scripts/package-dmg.sh` → 产物在 `dist/Jaimo-Flow-<版本>-macOS-Apple-Silicon.dmg` 和 `.sha256` |
 | 全部八项自检 | `./Scripts/run-all-self-tests.sh`（只构建一次 `ClipFlow` 调试目标，逐项执行，失败立即退出） |
 | 指定 App 自检 | `./Scripts/run-app-self-test.sh <TestTargetDir>`（参数为 `Tests/` 下的目录名） |
-| 核心自检 | `./Scripts/run-self-test.sh`（含剪贴板去重、SQLite 淘汰及收藏保留） |
+| 核心自检 | `./Scripts/run-self-test.sh`（含惰性文本分块的 Unicode、末尾空行及重组校验，剪贴板去重、SQLite 淘汰及收藏保留） |
 | 钥匙串自检 | `./Scripts/run-credential-self-test.sh` |
 | 备忘录/便签自检 | `./Scripts/run-memo-self-test.sh` |
-| 面板自检 | `./Scripts/run-panel-self-test.sh`（含原生主窗与小兜强制外观、跟随系统及旧偏好兼容，终端、录音、应用目录、账号额度按需加载，重开窗口、切页和退出设置触发额度过期检查，监听生命周期、剪贴板增量一致性与观察通知隔离、资料库快捷键和保存转页，以及七页开关默认值、独立持久化、最后一页保护、导航显示方式与恢复默认、启动与运行时导航回落、固定快捷键、终端与额度资源释放、首页模块默认值与持久化、资源释放和快捷键、首页可见性及隐藏偏好恢复。还验证全屏多屏判定、偏好、触发抑制与恢复、快捷键可用性，以及文件中转的引用、校验、重复路径、拖出结果、安全移除、失效清理和旧副本索引） |
+| 面板自检 | `./Scripts/run-panel-self-test.sh`（含长文预览连续滚动、换条目归位、图层动画重定向与立即取消、原生主窗与小兜强制外观、跟随系统及旧偏好兼容，终端、录音、应用目录、账号额度按需加载，重开窗口、切页和退出设置触发额度过期检查，监听生命周期、剪贴板增量一致性与观察通知隔离、资料库快捷键、保存转页和复制后快速重开防误关，以及七页开关默认值、独立持久化、最后一页保护、导航显示方式与恢复默认、启动与运行时导航回落、固定快捷键、终端与额度资源释放、首页模块默认值与持久化、资源释放和快捷键、首页可见性及隐藏偏好恢复。还验证全屏多屏判定、偏好、触发抑制与恢复、快捷键可用性，以及文件中转的引用、校验、重复路径、拖出结果、安全移除、失效清理和旧副本索引） |
 | Vibehub 自检 | `./Scripts/run-vibehub-self-test.sh` |
 | Vibehub Agent 自检 | `./Scripts/run-vibehub-agent-self-test.sh`（模拟模型响应，不联网） |
-| 录音转写自检 | `./Scripts/run-recording-asr-self-test.sh` |
+| 录音转写自检 | `./Scripts/run-recording-asr-self-test.sh`（含字幕重叠、空隙、乱序与时间边界） |
+| 动效性能采样（独立可选） | `./Scripts/run-app-self-test.sh ClipFlowMotionBenchmark`（macOS 14 起，FrameProbe 在可见面板用临时数据库、独立偏好和钥匙串服务测试 150 条记录、长文连续选择与三档宽度。检查 visible、刷新率、p95、超过 1.5 帧的回调间隔次数与显示时间戳间断次数 tickGaps。显示回调间隔不代表 GPU 实际呈现帧率，不纳入八项自检） |
 | 账号额度自检 | `./Scripts/run-quota-self-test.sh`（验证四类供应商及筛选标题、账号卡片名称，使用固定响应、模拟查询器、模拟 HTTP 传输、独立临时钥匙串、本机回环 OAuth 回调和临时 CLI 替身验证协议、解析、Gemini 网页登录 PKCE 与令牌刷新、DeepSeek 余额与密钥隔离、并发、取消、缓存、五分钟边界与混合快照、采样、账号管理与旧数据兼容） |
 | 重新生成图标 | `swift Scripts/generate-icon.swift Resources/AppLogo.png Resources/AppIcon.icns` |
 
@@ -111,22 +112,22 @@ App/main.swift → AppDelegate（@MainActor）
 
 | 页面/功能 | 主要文件 |
 |---|---|
-| 页面外壳与导航 | `Shell/IslandShell.swift`（`ToolDestination` 七页共用顶部品牌、导航、窗口操作三段胶囊，入口统一承载窗口背景、设置、Toast 和两页资料库弹层）；`Shell/LibraryPageComponents.swift`（搜索、分类栏、主体布局、页脚及弹层容器） |
-| 首页（Bento 组件） | `Home/HomeDashboardModel.swift`（首页状态、`WidgetID`、`HomeWidgetRegistry`、模块可见性过滤、镜子比例解析和摄像头生命周期）；`Home/HomeDashboardView.swift`、`Home/HomeWidgetLayout.swift`（24pt 卡片、组件语义色与布局）；`Home/MirrorWidgetView.swift`（镜子卡片、摄像头采集与预览）；`Home/DailyReviewWidget.swift`、`Home/MemoLibrary.swift`、`Recording/AudioRecorderWidget.swift` |
-| 录音转写 | `Recording/RecordingTranscription.swift`、`Recording/RecordingASRRequest.swift`（Qwen3-ASR / OpenAI 兼容接口 `diarized_json` 与 `verbose_json`，录音后自动转写）；`Recording/RecordingWorkspaceView.swift`（通义听悟风格工作台与演讲人）；`Recording/RecordingSubtitleFeedView.swift`（时间轴字幕）；`Recording/RecordingAudioPlayerBar.swift`（同步播放器）；`Recording/RecordingASRSettingsView.swift`（服务商配置）；`Recording/AudioRecorderWidget.swift` |
+| 页面外壳与导航 | `Shell/IslandShell.swift`（`ToolDestination` 七页共用顶部品牌、导航、窗口操作三段胶囊，入口统一承载窗口背景、设置、Toast 和两页资料库弹层）；`Shell/LibraryPageComponents.swift`（搜索、分类栏、主体布局、页脚、弹层容器及 LibraryRowHighlight.Surface 原生选中层） |
+| 首页（Bento 组件） | `Home/HomeDashboardModel.swift`（首页状态、`WidgetID`、`HomeWidgetRegistry`、模块可见性过滤、镜子比例解析和摄像头生命周期）；`Home/HomeDashboardView.swift`、`Home/HomeWidgetLayout.swift`（24pt 卡片、组件语义色与布局、WidgetResizeHandle 的局部手柄拖动反馈）；`Home/MirrorWidgetView.swift`（镜子卡片、摄像头采集与预览）；`Home/DailyReviewWidget.swift`、`Home/MemoLibrary.swift`、`Recording/AudioRecorderWidget.swift` |
+| 录音转写 | `Recording/RecordingTranscription.swift`、`Recording/RecordingASRRequest.swift`（Qwen3-ASR / OpenAI 兼容接口 `diarized_json` 与 `verbose_json`，录音后自动转写）；`Recording/RecordingWorkspaceView.swift`（转写工作台与演讲人，窄窗用菜单选择录音）；`Recording/RecordingSubtitleFeedView.swift`（时间轴字幕与 RecordingSubtitleIndex 播放索引）；`Recording/RecordingAudioPlayerBar.swift`（同步播放器）；`Recording/RecordingASRSettingsView.swift`（服务商配置）；`Recording/AudioRecorderWidget.swift` |
 | 应用启动台 | `Applications/ApplicationsView.swift`（`ApplicationsModel`），`Shell/PanelController.swift` 调度按需扫描 |
 | 提示词 | `Prompts/PromptLibraryView.swift`（`PromptLibraryPage` 与提示词弹层）、`Prompts/PromptLibraryModel.swift`、`ClipFlowKit/PromptModels.swift`（`{{变量}}` 模板） |
-| 剪切板历史 | `Clipboard/ClipboardPage.swift`（历史列表与预览）、`Clipboard/ClipboardMonitor.swift`、`Clipboard/ClipboardLibraryModel.swift`、`DesignSystem/ProgressiveTextView.swift`、`ClipFlowKit/SQLiteStore.swift` |
+| 剪切板历史 | `Clipboard/ClipboardPage.swift`（历史列表与预览）、`Clipboard/ClipboardMonitor.swift`、`Clipboard/ClipboardLibraryModel.swift`、`DesignSystem/ProgressiveTextView.swift`（PreviewScrollView 复用原生可选文稿、按需加载）、`ClipFlowKit/TextChunker.swift`（按需迭代 Chunks）、`ClipFlowKit/SQLiteStore.swift` |
 | API Key 分组 | `Clipboard/CredentialLibraryModel.swift`、`Clipboard/CredentialLibraryView.swift`、`ClipFlowKit/CredentialStore.swift` |
 | Vibehub 话术库 / Agent | `VibeHub/VibeHubLibrary*.swift`、`VibeHub/VibeHubAgent*.swift` |
 | 终端 | `Terminal/TerminalView.swift`、`CTerminal/`、仓库根目录下的 `Resources/Terminal/` |
-| 账号额度 | `Quota/QuotaView.swift`（可横向滚动的服务商筛选、瀑布流多列卡片布局 `QuotaMasonryLayout` 及五张官方图标缓存、额度窗口与余额明细、历史折线、按供应商切换且含 Google 网页登录的账号编辑器）；`Quota/QuotaMonitorModel.swift`（账号管理、DeepSeek 与 Gemini 网页登录钥匙串读写与清理、逐账号快照过期检查、并发刷新、历史与原子持久化）；`Quota/QuotaModels.swift`（数据契约、`QuotaBalanceInfo`、供应商标题、账号卡片名称、Codex/AGY/Gemini/DeepSeek 纯解析器）；`Quota/QuotaFetcher.swift`（CLI 路径探测、配置目录、Gemini 钥匙串/文件 OAuth 凭证读取与令牌刷新、DeepSeek HTTP 余额查询、查询协议与取消）；`Quota/GeminiOAuthFlow.swift`（Google 网页登录本机 `127.0.0.1` 回环回调、PKCE 与授权码交换）；`Shell/PanelController.swift`（额度页可见性、Google 网页登录完成后唤回主窗、`⌘7`、`⌘R`、Escape、目录选择器与退出） |
-| 截图/贴图、识别翻译 | `Extensions/ScreenshotExtension.swift`、`Extensions/CaptureSession.swift`、`Extensions/TranslationExtension.swift` |
+| 账号额度 | `Quota/QuotaView.swift`（固定尺寸的 QuotaRefreshGlyph 刷新状态、可横向滚动的服务商筛选、瀑布流多列卡片布局 `QuotaMasonryLayout` 及五张官方图标缓存、额度窗口与余额明细、历史折线、按供应商切换且含 Google 网页登录的账号编辑器）；`Quota/QuotaMonitorModel.swift`（账号管理、DeepSeek 与 Gemini 网页登录钥匙串读写与清理、逐账号快照过期检查、并发刷新、历史与原子持久化）；`Quota/QuotaModels.swift`（数据契约、`QuotaBalanceInfo`、供应商标题、账号卡片名称、Codex/AGY/Gemini/DeepSeek 纯解析器）；`Quota/QuotaFetcher.swift`（CLI 路径探测、配置目录、Gemini 钥匙串/文件 OAuth 凭证读取与令牌刷新、DeepSeek HTTP 余额查询、查询协议与取消）；`Quota/GeminiOAuthFlow.swift`（Google 网页登录本机 `127.0.0.1` 回环回调、PKCE 与授权码交换）；`Shell/PanelController.swift`（额度页可见性、Google 网页登录完成后唤回主窗、`⌘7`、`⌘R`、Escape、目录选择器与退出） |
+| 截图/贴图、识别翻译 | `Extensions/ScreenshotExtension.swift`、`Extensions/CaptureSession.swift`、`Extensions/TranslationExtension.swift`（识别和翻译状态独立于原文，切换输入和历史时作废旧任务） |
 | 顶部刘海 | `Shell/TopNotchController.swift`（刘海几何、小兜和全屏抑制状态），`Shell/TopNotchFullScreenDetector.swift`（公开窗口列表采样、每块屏幕的坐标与全屏判定） |
 | 文件中转小兜 | `FileRelay/FileRelay.swift`（串行校验源文件引用、旧副本索引兼容、极简弧边小兜视图、主题同步、原生拖出、缩略图和右键菜单），`Shell/TopNotchController.swift`（小兜显示与拖入） |
 | 设置 | `App/SettingsView.swift`（「通用」内的全屏隐藏刘海开关、「导航栏与页面」、「首页模块」及按镜子开关显示的「首页照片」）、`App/PreferencesStore.swift` |
 | 更新 | `App/UpdateManager.swift`、`ClipFlowKit/UpdateRelease.swift`、`ClipFlowUpdater/` |
-| 主题 / 动效常量 | `App/PreferencesStore.swift` 的 `FlowAppearance` 决定有效外观。`DesignSystem/Theme.swift` 的 `ClipFlowTheme`、`FlowWindowBackground`、`WindowMetrics` 与共享胶囊、卡片和内嵌槽控制样式。`DesignSystem/Motion.swift` 的 `FlowMotion` 管理动效 |
+| 主题 / 动效常量 | `App/PreferencesStore.swift` 的 `FlowAppearance` 决定有效外观。`DesignSystem/Theme.swift` 的 `ClipFlowTheme`、`FlowWindowBackground`、`WindowMetrics` 与共享胶囊、卡片和内嵌槽控制样式。`DesignSystem/Motion.swift` 的 `FlowMotion` 统一 SwiftUI、AppKit 与图层时序，提供 FlowControlFeedback、FlowRowButtonStyle、FlowSymbol、FlowClearSearch 及 flowFeedback / flowReplacement（FlowFeedback、FlowReplacement 与新页 Arrival） |
 
 ## 7. 数据存储（升级兼容，路径不可改）
 
@@ -165,7 +166,7 @@ SQLite 结构变更：在 `SQLiteStore.swift` 里用 `CREATE TABLE IF NOT EXISTS
 ## 8. 核心不变量（改动前必读）
 
 - **Bundle ID 固定为 `com.clipflow.mac`**，数据目录名 `ClipFlow` 也不能改。改了会让老用户丢数据，更新器也会拒绝安装。
-- **双主题和导航**：已有 `appearance` 原始值 `system`、`black` 必须可读写，`light` 强制白天。主窗口与文件小兜同步解析外观，原生模糊层不参与动画；终端 WebView 按有效外观重绘调色板并保留会话。主窗 SwiftUI 与 AppKit 共用 30pt 连续圆角。两种主题共用顶部导航，七页默认开启，关闭任意页面同时隐藏其入口并停用固定快捷键 `⌘1`–`⌘7` 中的对应键位。默认图标加名称，七项在 780pt、六项及以下在 760pt 起显示名称，选择仅图标时保留名称和快捷键的悬停提示及辅助功能名称。鼠标、快捷键和模块关闭引发的切页都禁用动画事务。
+- **双主题和导航**：已有 `appearance` 原始值 `system`、`black` 必须可读写，`light` 强制白天。主窗口与文件小兜同步解析外观，原生模糊层不参与动画；终端 WebView 按有效外观重绘调色板并保留会话。主窗 SwiftUI 与 AppKit 共用 30pt 连续圆角。两种主题共用顶部导航，七页默认开启，关闭任意页面同时隐藏其入口并停用固定快捷键 `⌘1`–`⌘7` 中的对应键位。默认图标加名称，七项在 780pt、六项及以下在 760pt 起显示名称，选择仅图标时保留名称和快捷键的悬停提示及辅助功能名称。鼠标与快捷键共用选中胶囊和新页短淡入。禁用页面引发的回落仍禁用动画事务。
 - **镜子卡片**：常态只展示画面；管理模式才叠加编辑控件。宽高比在横向 16:9、竖向 9:16 中选择，自动模式使用考虑 EXIF 方向的照片元数据，实时摄像头默认横向。只在载入或更换照片时更新方向，布局不读磁盘。无封面时显示本地占位，随机照片请求只由用户点击触发。
 - **笔记延迟保存**：备忘录和快速便签在编辑期间只改内存。只有在关闭编辑界面、离开首页、隐藏窗口、退出应用时，才通过 `homeModel.flushNotes()` 统一保存。保存失败时要保留内容，允许重试，并阻止隐藏或退出（见 `PanelController.hide` 和 `prepareForTermination`）。不要改成实时保存，也不要在备忘录列表内切换记录时提前保存。`run-memo-self-test.sh` 会检查这条规则。
 - **Vibehub**：话术编辑会自动保存，切换页面、隐藏、退出时调用 `vibeHubLibrary.flush()`。Agent 整理的结果**只有用户手动确认后才写入**。关闭、取消或隐藏时清空输入和预览，**不保存草稿**。原文必须原样保留（包括空格和换行）。
@@ -188,8 +189,9 @@ SQLite 结构变更：在 `SQLiteStore.swift` 里用 `CREATE TABLE IF NOT EXISTS
 - **顶部刘海全屏抑制**。用公开 Core Graphics 窗口列表与 `NSScreen` 检查任意屏幕的整屏窗口及物理刘海安全区内的原生全屏，仅采信合法全屏层级（`normalWindow`–`utilityWindow`、`statusWindow`、`screenSaverWindow`），排除拖拽层（`draggingWindow`）、浮层、中英文系统外壳、自身窗口，以及普通桌面可见菜单栏下方的整屏覆盖层误判。不请求屏幕录制权限。切换空间、激活应用、屏幕变化、唤醒时立即采样，入口运行且全屏隐藏开关开启时每 0.8 秒补查一次；普通桌面主动拖入或拖出文件期间暂缓由轮询或切应用触发的全屏抑制（切空间仍立即生效）。抑制时取消延迟任务，无动画收起小兜，屏蔽刘海和小兜的悬停、点击与拖入。`⌥Space` 继续由 `PanelController` 处理。恢复时重新定位，鼠标已在入口内则等鼠标先离开再响应悬停。
 - **文件中转小兜**。连续拖入串行校验，逐项提示不存在或无法移动的文件，对同一标准化路径去重。新条目只保存路径和可选文件书签，导入阶段用 `.generic`，原文件留在原处。拖出提供 `.move` 和 `.copy`，移动成功或非空拖出结果且原路径消失时从索引移除。复制后原路径仍存在就保留记录，取消拖拽保留记录。移除、清空及失效清理只清理新式引用和缩略图。启动与打开小兜时解析书签并清理失效记录。旧索引的 `relativePath` 独立副本仍可访问，移除或清空可以清理旧副本，拖出完成只清理空的旧容器。
 - **文件中转交互**。小兜贴合刘海下沿居中悬垂，背景同步 `PreferencesStore.appearance`（Jaimo Flow 主题），常态只显示图标或缩略图与文件名，失败时显示反馈。重开小兜时，根据源文件路径和修改信息更新已加载的缩略图。预览、复制、访达定位、移除和清空保留在文件右键菜单或刘海菜单。普通桌面上的固定或原生拖出期间保持小兜打开，固定时外部点击也不能收起，工具站和小兜互斥。拖拽剪贴板可能保留旧文件 URL，用空闲 changeCount 排除旧数据，拖出期间禁用拖入识别，在松手、接收拖放、拖出结束和全屏恢复时刷新基准。面板自检使用临时目录和独立偏好。
-- **隐藏窗口**：立即停止接受输入并释放摄像头。主面板的全局外部点击、本地与全局指针、键盘监听在展开时安装，收起动画结束时卸载，销毁时兜底。动画的异步回调要确认当前仍是同一次隐藏，不能误关用户快速重新唤出的窗口或卸载重新展开后的监听。
-- **动效**：时长和弹簧参数统一从 `FlowMotion` 读取；必须支持系统「减弱动态效果」；切换页面时不加动画。具体数值以 `DESIGN.md` 为准。
+- **高频变化**。剪贴板分类计数只在记录变化时失效，不随选中行反复扫描。长预览首屏仅排版开头，接近底部时按需追加原文与分隔符，跨块连续选择。首屏同步显示，已挂载预览将同一轮的连续选择合并到主队列下一轮，只排版最后一条并复位滚动位置和选区，追加任务使用当前游标。字幕播放按时间索引定位，段落变化才更新高亮，拖进度和编辑时不自动滚动。截图放大镜移动只标记旧、新位置重绘。图层改变目标时从当前呈现值接续，避免连点积压。密钥明文隐藏和关闭编辑器立即生效。
+- **隐藏窗口**：立即停止接受输入并释放摄像头。主面板的全局外部点击、本地与全局指针、键盘监听在展开时安装，收起动画结束时卸载，销毁时兜底。动画的异步回调要确认当前仍是同一次隐藏，不能误关用户快速重新唤出的窗口或卸载重新展开后的监听。复制后的延时收起由 AppModel 管理，新提示、隐藏或切换页面时取消旧任务。
+- **动效**：时长和弹簧参数统一从 `FlowMotion` 读取；必须支持系统「减弱动态效果」。切页立即提交并释放旧页面，终端继续复用，禁止整页双绘或用额外的 `.id` 重建终端。拖拽与调整窗口大小不插值。具体数值以 `DESIGN.md` 为准。
 
 ## 9. 常见任务做法
 

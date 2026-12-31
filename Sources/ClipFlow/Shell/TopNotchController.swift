@@ -444,16 +444,16 @@ final class TopNotchController: NSObject {
         if !relayPresented { relayModel.refreshLoadedThumbnails() }
         positionRelay(on: screen)
         relayGeneration += 1
-        let wasVisible = relayPresented
         relayPresented = true
         relayPanel.ignoresMouseEvents = false
-        if !wasVisible { relayPanel.alphaValue = 0 }
+        if !relayPanel.isVisible { relayPanel.alphaValue = 0 }
         relayPanel.makeKeyAndOrderFront(nil)
         relayPanel.orderFrontRegardless()
         relayPanel.invalidateShadow()
         appearance.expanded = true
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : FlowMotion.windowIn
+            context.timingFunction = FlowMotion.windowTiming(opening: true)
             relayPanel.animator().alphaValue = 1
         }
     }
@@ -485,6 +485,7 @@ final class TopNotchController: NSObject {
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : FlowMotion.windowOut
+            context.timingFunction = FlowMotion.windowTiming(opening: false)
             relayPanel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
@@ -567,7 +568,7 @@ private struct TopNotchView: View {
                         .frame(width: model.items.isEmpty ? 32 : 60, height: 24)
                     Spacer(minLength: appearance.hardwareWidth)
                     if model.items.isEmpty {
-                        Image(systemName: appearance.expanded ? "chevron.up" : "chevron.down")
+                        FlowSymbol(appearance.expanded ? "chevron.up" : "chevron.down")
                             .frame(width: 32, height: 24)
                     } else { badge }
                 }
@@ -575,14 +576,14 @@ private struct TopNotchView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "waveform")
                     Text("Jaimo Flow")
-                    Image(systemName: appearance.expanded ? "chevron.up" : "chevron.down")
+                    FlowSymbol(appearance.expanded ? "chevron.up" : "chevron.down")
                 }.frame(maxWidth: .infinity)
             } else {
                 HStack(spacing: 0) {
                     HStack(spacing: 5) {
                         Image(systemName: "waveform")
                         Text("Jaimo Flow")
-                        Image(systemName: appearance.expanded ? "chevron.up" : "chevron.down")
+                        FlowSymbol(appearance.expanded ? "chevron.up" : "chevron.down")
                     }
                     .frame(maxWidth: .infinity)
                     badge
@@ -599,6 +600,7 @@ private struct TopNotchView: View {
         HStack(spacing: 4) {
             Image(systemName: "tray.fill")
             Text(model.items.count > 99 ? "99+" : "\(model.items.count)").monospacedDigit()
+                .flowReplacement(model.items.count, numeric: true)
         }.frame(width: 52, height: 22)
          .background(Color.white.opacity(0.16), in: Capsule())
          .frame(width: 60, height: 24)

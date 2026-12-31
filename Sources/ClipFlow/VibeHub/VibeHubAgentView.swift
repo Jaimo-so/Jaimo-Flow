@@ -67,19 +67,23 @@ struct VibeHubAgentComposer: View {
                     .frame(minHeight: 80, maxHeight: .infinity)
                     .focused($inputFocused).disabled(agent.isRunning)
                     .accessibilityLabel("待整理的新话术")
-                if agent.isRunning {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在分类并补全标题、标签、场景与含义…")
+                ZStack(alignment: .leading) {
+                    if agent.isRunning {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在分类并补全标题、标签、场景与含义…")
+                                .font(.system(size: 11)).foregroundStyle(theme.muted)
+                        }.accessibilityElement(children: .combine)
+                    } else if let message = agent.errorMessage {
+                        Text(message).font(.system(size: 11)).foregroundStyle(theme.danger)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    } else {
+                        Text("完整原文会原样保留；场景、定义和意义分别填写。")
                             .font(.system(size: 11)).foregroundStyle(theme.muted)
-                    }.accessibilityElement(children: .combine)
-                } else if let message = agent.errorMessage {
-                    Text(message).font(.system(size: 11)).foregroundStyle(theme.danger)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                } else {
-                    Text("完整原文会原样保留；场景、定义和意义分别填写。")
-                        .font(.system(size: 11)).foregroundStyle(theme.muted)
+                    }
                 }
+                .flowFeedback(agent.isRunning)
+                .flowFeedback(agent.errorMessage)
                 HStack(spacing: 10) {
                     if agent.reviewDraft != nil && !agent.isRunning {
                         Button("继续预览", action: agent.continuePreview)

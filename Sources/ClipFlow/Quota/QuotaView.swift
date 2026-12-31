@@ -64,6 +64,7 @@ struct QuotaView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Text("\(model.accounts.count) 个账号")
+                .flowReplacement(model.accounts.count, numeric: true)
                 .font(.system(size: 11))
                 .monospacedDigit()
                 .foregroundStyle(theme.muted)
@@ -73,13 +74,7 @@ struct QuotaView: View {
                 .fixedSize()
             Button(action: model.refreshAll) {
                 HStack(spacing: 6) {
-                    if model.isRefreshing {
-                        ProgressView().controlSize(.small).scaleEffect(0.65)
-                            .frame(width: 12, height: 12)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "arrow.clockwise").accessibilityHidden(true)
-                    }
+                    QuotaRefreshGlyph(refreshing: model.isRefreshing)
                     Text("刷新全部")
                 }
             }
@@ -110,6 +105,7 @@ struct QuotaView: View {
                             Capsule().strokeBorder(selected ? theme.accent.opacity(0.55) : .clear)
                                 .allowsHitTesting(false)
                         }
+                        .flowFeedback(selected)
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
@@ -190,6 +186,23 @@ private struct QuotaMasonryLayout: Layout {
     }
 }
 
+private struct QuotaRefreshGlyph: View {
+    let refreshing: Bool
+
+    var body: some View {
+        ZStack {
+            if refreshing {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .frame(width: 14, height: 14)
+        .flowFeedback(refreshing)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct QuotaAccountCard: View {
     let account: QuotaAccountConfig
     let model: QuotaMonitorModel
@@ -246,6 +259,7 @@ private struct QuotaAccountCard: View {
             if let error {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(error, systemImage: "exclamationmark.triangle")
+                        .flowReplacement(error)
                         .font(.system(size: 11))
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(theme.foregroundSecondary)
@@ -286,12 +300,7 @@ private struct QuotaAccountCard: View {
                 }
                 Spacer(minLength: 0)
                 Button(action: refresh) {
-                    if refreshing {
-                        ProgressView().controlSize(.small).scaleEffect(0.65)
-                            .frame(width: 12, height: 12)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                    }
+                    QuotaRefreshGlyph(refreshing: refreshing)
                 }
                 .buttonStyle(FlowIconButtonStyle())
                 .accessibilityLabel("刷新\(account.label)")
@@ -326,6 +335,7 @@ private struct QuotaAccountCard: View {
                 emailBadge(email)
             }
             Text(updatedLabel)
+                .flowReplacement(updatedLabel)
                 .font(.system(size: 11))
                 .monospacedDigit()
                 .foregroundStyle(theme.muted)
@@ -484,6 +494,7 @@ private struct QuotaBalanceRow: View {
                     .font(.system(size: 11.5, weight: .semibold))
                 Spacer(minLength: 0)
                 Text(balance.formattedTotal)
+                    .flowReplacement(balance.formattedTotal, numeric: true)
                     .font(.system(size: 15, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(theme.foreground)
@@ -537,19 +548,20 @@ private struct QuotaBucketRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Text(bucket.formattedRemainingPercent)
+                        .flowReplacement(bucket.formattedRemainingPercent, numeric: true)
                         .font(.system(size: 13, weight: .bold))
                         .monospacedDigit()
                         .foregroundStyle(usageTextColor)
                         .fixedSize()
                 }
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(theme.weakHairline)
-                        Capsule().fill(usageColor)
-                            .frame(width: geometry.size.width * bucket.remainingFraction)
+                Capsule().fill(theme.weakHairline)
+                    .frame(height: 5)
+                    .overlay {
+                        Rectangle().fill(usageColor)
+                            .scaleEffect(x: bucket.remainingFraction, y: 1, anchor: .leading)
+                            .flowFeedback(bucket.remainingFraction, animation: FlowMotion.content)
+                            .clipShape(Capsule())
                     }
-                }
-                .frame(height: 5)
                 Text(resetText)
                     .font(.system(size: 11))
                     .monospacedDigit()

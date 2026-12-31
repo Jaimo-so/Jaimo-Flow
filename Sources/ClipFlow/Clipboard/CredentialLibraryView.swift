@@ -59,7 +59,7 @@ struct CredentialLibraryView: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(FlowRowButtonStyle())
                                     .accessibilityAddTraits(model.selectedCredential?.id == entry.id ? [.isSelected] : [])
                                     Button {
                                         model.selectedCredentialID = entry.id
@@ -80,10 +80,11 @@ struct CredentialLibraryView: View {
                                     .help("删除")
                                     .accessibilityLabel("删除 \(entry.title)")
                                 }
-                                .buttonStyle(.borderless)
+                                .buttonStyle(FlowIconButtonStyle())
                                 .padding(12)
                                 .background(model.selectedCredential?.id == entry.id ? theme.selection : Color.clear)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .flowFeedback(model.selectedCredentialID == entry.id)
                                 .id(entry.id)
                             }
                         }
@@ -139,9 +140,9 @@ struct CredentialEditorView: View {
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("API Key / 密码")
                         Button { revealSecret.toggle() } label: {
-                            Image(systemName: revealSecret ? "eye.slash" : "eye")
+                            FlowSymbol(revealSecret ? "eye.slash" : "eye")
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlowIconButtonStyle())
                         .help(revealSecret ? "隐藏内容" : "显示内容")
                         .accessibilityLabel(revealSecret ? "隐藏内容" : "显示内容")
                     }

@@ -43,12 +43,12 @@ struct RecordingWorkspaceOverlay: View {
                     if transcription.showingSettings {
                         RecordingASRSettingsView(transcription: transcription, theme: theme)
                     } else {
-                        workspaceContent(theme: theme)
+                        workspaceContent(theme: theme, compact: proxy.size.width < 720)
                     }
                 }
                 .frame(
-                    width: min(860, max(560, proxy.size.width - 36)),
-                    height: min(600, max(420, proxy.size.height - 36))
+                    width: min(860, max(1, proxy.size.width - 24)),
+                    height: min(600, max(1, proxy.size.height - 24))
                 )
                 .background(theme.canvas)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -111,6 +111,7 @@ struct RecordingWorkspaceOverlay: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(transcription.showingSettings ? "录音转写设置" : "录音转写")
+                        .flowReplacement(transcription.showingSettings)
                         .font(.system(size: 15, weight: .semibold))
                     if !transcription.showingSettings {
                         Text(transcription.autoTranscribe && transcription.isConfigured ? "自动转写已开启" : "手动转写")
@@ -136,6 +137,7 @@ struct RecordingWorkspaceOverlay: View {
 
             if let copiedNotice {
                 Text(copiedNotice)
+                    .flowReplacement(copiedNotice)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(theme.accent)
             }
@@ -161,15 +163,32 @@ struct RecordingWorkspaceOverlay: View {
 
     // MARK: - Main Workspace (Left List + Right Tingwu Transcript)
 
-    private func workspaceContent(theme: ClipFlowTheme) -> some View {
-        HStack(spacing: 0) {
-            recordingSidebar(theme: theme)
-                .frame(width: 214)
-
-            Rectangle()
-                .fill(theme.hairline)
-                .frame(width: 0.7)
-
+    private func workspaceContent(theme: ClipFlowTheme, compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            if compact {
+                HStack {
+                    Menu("录音记录（\(transcription.recordings.count)）") {
+                        ForEach(transcription.recordings) { item in
+                            Button(item.displayTitle) {
+                                commitSegmentEditIfNeeded()
+                                selectedSpeakerFilter = nil
+                                transcription.selectRecording(item.url)
+                            }
+                        }
+                    }
+                    .fixedSize()
+                    Spacer()
+                    Button("刷新列表", action: transcription.reloadRecordings)
+                        .buttonStyle(GlassButtonStyle(kind: .quiet)).fixedSize()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+            } else {
+                recordingSidebar(theme: theme)
+                    .frame(width: 214)
+            }
+            Divider().overlay(theme.hairline)
             detailPane(theme: theme)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -248,6 +267,7 @@ struct RecordingWorkspaceOverlay: View {
                     Spacer(minLength: 4)
 
                     statusBadge(for: state, theme: theme)
+                        .flowFeedback(state)
                 }
             }
             .padding(.horizontal, 10)
@@ -265,7 +285,8 @@ struct RecordingWorkspaceOverlay: View {
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlowRowButtonStyle())
+        .flowFeedback(isSelected)
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contextMenu {
             Button("重新转写") {
@@ -388,6 +409,7 @@ struct RecordingWorkspaceOverlay: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(recording.displayTitle)
+                        .flowReplacement(recording.url)
                         .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
                     HStack(spacing: 8) {
@@ -401,6 +423,7 @@ struct RecordingWorkspaceOverlay: View {
                         }
                     }
                     .font(.system(size: 11))
+                    .lineLimit(1)
                     .foregroundStyle(theme.muted)
                 }
 
@@ -467,17 +490,7 @@ struct RecordingWorkspaceOverlay: View {
                     TextField("搜索字幕关键词…", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(theme.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清空搜索")
-                    }
+                    FlowClearSearch(query: $searchText, label: "清空字幕搜索")
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
@@ -494,6 +507,7 @@ struct RecordingWorkspaceOverlay: View {
             ProgressView()
                 .controlSize(.small)
             Text(stage)
+                .flowReplacement(stage)
                 .font(.system(size: 12))
                 .foregroundStyle(theme.foregroundSecondary)
             Spacer()
@@ -587,7 +601,8 @@ struct RecordingWorkspaceOverlay: View {
                         .background(selectedSpeakerFilter == nil ? theme.selection : theme.chip)
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FlowRowButtonStyle())
+                .flowFeedback(selectedSpeakerFilter == nil)
 
                 ForEach(transcript.speakers) { speaker in
                     let isFiltered = selectedSpeakerFilter == speaker.id
@@ -609,7 +624,7 @@ struct RecordingWorkspaceOverlay: View {
                                     .foregroundStyle(theme.muted)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlowRowButtonStyle())
 
                         Button {
                             editingSpeaker = speaker
@@ -619,7 +634,7 @@ struct RecordingWorkspaceOverlay: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(theme.muted)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlowRowButtonStyle())
                         .help("重命名演讲人")
                         .accessibilityLabel("重命名\(speaker.name)")
                     }
@@ -651,7 +666,7 @@ struct RecordingWorkspaceOverlay: View {
                     .background(theme.chip.opacity(0.6))
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FlowRowButtonStyle())
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)

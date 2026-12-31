@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
     private var store: SQLiteClipStore?
     private var loadGeneration = UUID()
     private var toastDismissal: DispatchWorkItem?
+    private var copyClose: DispatchWorkItem?
 
     init(preferences: PreferencesStore, credentialStore: CredentialStore = CredentialStore(), store: SQLiteClipStore? = nil) {
         self.preferences = preferences
@@ -55,7 +56,7 @@ final class AppModel: ObservableObject {
         let generation = UUID()
         loadGeneration = generation
         phase = .loading
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self, self.loadGeneration == generation else { return }
             do {
                 if self.store == nil { self.store = try SQLiteClipStore() }
@@ -126,6 +127,7 @@ final class AppModel: ObservableObject {
     }
 
     func showToast(_ message: String) {
+        cancelCopyClose()
         toastDismissal?.cancel()
         toastMessage = message
         announce(message)
@@ -137,10 +139,15 @@ final class AppModel: ObservableObject {
     func finishCopy(message: String) {
         showToast(message)
         if preferences.closeAfterCopy {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                self?.onRequestClose?()
-            }
+            let work = DispatchWorkItem { [weak self] in self?.onRequestClose?() }
+            copyClose = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
         }
+    }
+
+    func cancelCopyClose() {
+        copyClose?.cancel()
+        copyClose = nil
     }
 
     private func announce(_ message: String) {

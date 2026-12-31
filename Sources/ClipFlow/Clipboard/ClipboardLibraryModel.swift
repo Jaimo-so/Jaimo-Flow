@@ -8,6 +8,7 @@ final class ClipboardLibraryModel: ObservableObject {
 
     @Published private(set) var items: [ClipItem] = [] {
         didSet {
+            counts.removeAll(keepingCapacity: true)
             itemsRevision &+= 1
             filteredCache = nil
         }
@@ -24,6 +25,7 @@ final class ClipboardLibraryModel: ObservableObject {
 
     weak var app: AppModel?
     var store: SQLiteClipStore?
+    private var counts: [ClipFilter: Int] = [:]
     private var itemsRevision = 0
     private var filteredCache: (revision: Int, filter: ClipFilter, query: String, items: [ClipItem])?
 
@@ -67,14 +69,19 @@ final class ClipboardLibraryModel: ObservableObject {
     }
 
     func count(for filter: ClipFilter) -> Int {
+        // Navigation changes the active row, never the category totals.
+        if let count = counts[filter] { return count }
+        var result = 0
         switch filter {
         case .all: return items.count
-        case .text: return items.filter { $0.category == .text }.count
-        case .image: return items.filter { $0.category == .image }.count
-        case .link: return items.filter { $0.category == .link }.count
-        case .favorite: return items.filter(\.isFavorite).count
+        case .text: for item in items where item.category == .text { result += 1 }
+        case .image: for item in items where item.category == .image { result += 1 }
+        case .link: for item in items where item.category == .link { result += 1 }
+        case .favorite: for item in items where item.isFavorite { result += 1 }
         case .apiKey: return 0
         }
+        counts[filter] = result
+        return result
     }
 
     func load() throws {

@@ -81,6 +81,7 @@ struct DailyReviewWidget: View {
     let onOpenHistory: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingSaveError = false
+    @State private var saved = false
 
     var body: some View {
         let theme = ClipFlowTheme(scheme: colorScheme)
@@ -114,9 +115,15 @@ struct DailyReviewWidget: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 8) {
-                Button("保存复盘") {
-                    if !model.save() { showingSaveError = true }
+                Button {
+                    saved = model.save()
+                    showingSaveError = !saved
+                } label: {
+                    Text(saved ? "已保存" : "保存复盘")
+                        .frame(minWidth: 50)
+                        .flowReplacement(saved)
                 }
+                .onChange(of: model.draftText) { _ in saved = false }
                 .buttonStyle(GlassButtonStyle(kind: .primary))
                 .disabled(!model.canSave)
                 .fixedSize()
@@ -190,7 +197,8 @@ struct DailyReviewHistoryOverlay: View {
                                                 .background(selectedEntry?.dateKey == entry.dateKey ? theme.selection : Color.clear)
                                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(FlowRowButtonStyle())
+                                        .flowFeedback(selectedEntry?.dateKey == entry.dateKey)
                                         .accessibilityAddTraits(selectedEntry?.dateKey == entry.dateKey ? [.isSelected] : [])
                                     }
                                 }

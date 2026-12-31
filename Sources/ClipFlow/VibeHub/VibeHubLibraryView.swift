@@ -6,6 +6,7 @@ struct VibeHubLibraryView: View {
     let appModel: AppModel
     @ObservedObject var agent: VibeHubAgentModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @FocusState private var titleFocused: Bool
     @State private var deleteArmed = false
@@ -44,9 +45,10 @@ struct VibeHubLibraryView: View {
                 Text("\(library.items.count) 条话术")
                 Spacer()
                 Text(library.saveStatus.text)
+                    .flowReplacement(library.saveStatus.text)
                     .foregroundStyle(library.saveStatus == .failed ? theme.danger : theme.muted)
                 if library.saveStatus == .failed && !library.loadFailed {
-                    Button("重试保存", action: library.flush).buttonStyle(.plain)
+                    Button("重试保存", action: library.flush).buttonStyle(FlowRowButtonStyle())
                 }
             }
             .font(.system(size: 11))
@@ -57,13 +59,20 @@ struct VibeHubLibraryView: View {
         .disabled(agent.panel != .closed)
         .accessibilityHidden(agent.panel != .closed)
         .overlay {
-            if agent.panel == .composer {
-                VibeHubAgentComposer(agent: agent)
-            } else if agent.panel == .preview {
-                VibeHubAgentPreview(agent: agent)
-            } else if agent.panel == .settings {
-                VibeHubAgentSettingsView(agent: agent)
+            ZStack {
+                if agent.panel != .closed {
+                    Group {
+                        switch agent.panel {
+                        case .composer: VibeHubAgentComposer(agent: agent)
+                        case .preview: VibeHubAgentPreview(agent: agent)
+                        case .settings: VibeHubAgentSettingsView(agent: agent)
+                        case .closed: EmptyView()
+                        }
+                    }
+                    .transition(FlowMotion.reveal(reduceMotion: reduceMotion))
+                }
             }
+            .animation(reduceMotion ? FlowMotion.reduced : FlowMotion.content, value: agent.panel == .closed)
         }
         .onReceive(NotificationCenter.default.publisher(for: .jaimoFocusVibeHubSearch)) { _ in
             searchFocused = true
@@ -104,10 +113,7 @@ struct VibeHubLibraryView: View {
             TextField("搜索编程话术、标签、场景或术语…", text: $library.query)
                 .textFieldStyle(.plain).focused($searchFocused)
                 .accessibilityLabel("搜索 Vibehub 编程话术与术语")
-            if !library.query.isEmpty {
-                Button { library.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(FlowIconButtonStyle()).accessibilityLabel("清空话术搜索")
-            }
+            FlowClearSearch(query: $library.query, label: "清空话术搜索")
             KeyCap(text: "⌘F", muted: true)
         }
         .font(.system(size: 12))
@@ -143,7 +149,7 @@ struct VibeHubLibraryView: View {
             .foregroundStyle(library.scope == scope ? theme.foreground : theme.muted)
             .flowFilter(theme, selected: library.scope == scope)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlowRowButtonStyle())
         .accessibilityLabel("\(title)，\(library.count(in: scope)) 条话术")
         .accessibilityAddTraits(library.scope == scope ? [.isSelected] : [])
     }
@@ -181,7 +187,8 @@ struct VibeHubLibraryView: View {
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FlowRowButtonStyle())
+                    .flowFeedback(library.selectedID == item.id)
                     .accessibilityAddTraits(library.selectedID == item.id ? [.isSelected] : [])
                 }
             }.padding(9)
@@ -241,7 +248,7 @@ struct VibeHubLibraryView: View {
             Button {
                 library.updateSelected(\.isFavorite, to: !item.isFavorite)
             } label: {
-                Image(systemName: item.isFavorite ? "star.fill" : "star")
+                FlowSymbol(item.isFavorite ? "star.fill" : "star")
                     .foregroundStyle(item.isFavorite ? theme.star : theme.muted)
             }
             .buttonStyle(FlowIconButtonStyle())
@@ -251,6 +258,7 @@ struct VibeHubLibraryView: View {
                 if deleteArmed { library.deleteSelected(); deleteArmed = false }
                 else { deleteArmed = true }
             }
+            .flowReplacement(deleteArmed)
             .buttonStyle(GlassButtonStyle(kind: deleteArmed ? .danger : .quiet)).fixedSize()
             if deleteArmed {
                 Button("取消") { deleteArmed = false }

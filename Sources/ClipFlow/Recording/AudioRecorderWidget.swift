@@ -237,8 +237,7 @@ final class AudioRecorderModel: NSObject, ObservableObject, AVAudioRecorderDeleg
 
         let decibels = recorder.averagePower(forChannel: 0)
         let normalized = max(0.08, min(1, Double((decibels + 55) / 55)))
-        meterLevels.removeFirst()
-        meterLevels.append(normalized)
+        meterLevels = Array(meterLevels.dropFirst()) + [normalized]
     }
 
     private func recordingsDirectory() throws -> URL {
@@ -316,12 +315,15 @@ struct AudioRecorderWidget: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 9) {
                     Text(model.elapsedText)
+                        .flowReplacement(model.elapsedText, numeric: true)
                         .font(.system(size: 29, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .fixedSize()
                     Spacer(minLength: 0)
                     statusSubtitle(latestURL: latestURL, latestState: latestState, latestTranscript: latestTranscript, theme: theme)
                         .multilineTextAlignment(.trailing)
+                        .flowFeedback(model.status)
+                        .flowFeedback(latestState)
                 }
                 AudioMeterView(levels: model.meterLevels, active: model.isRecording)
                     .frame(height: 27)
@@ -347,9 +349,10 @@ struct AudioRecorderWidget: View {
                 model.toggleRecording()
             } label: {
                 if compact && model.status != .requesting {
-                    Image(systemName: primaryButtonSymbol).accessibilityLabel(primaryButtonTitle)
+                    FlowSymbol(primaryButtonSymbol).accessibilityLabel(primaryButtonTitle)
                 } else {
                     Label(primaryButtonTitle, systemImage: primaryButtonSymbol)
+                        .flowReplacement(primaryButtonTitle)
                 }
             }
             .buttonStyle(GlassButtonStyle(kind: .primary, horizontalPadding: 9))

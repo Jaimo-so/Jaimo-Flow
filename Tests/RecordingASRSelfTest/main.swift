@@ -138,4 +138,19 @@ try await MainActor.run {
     check(manager.selectedRecordingURL == nil && manager.recordings.isEmpty, "last deletion clears selection")
     check(recorder.status == .idle, "recorder returns to idle")
 }
+// Preserve inclusive boundaries, gaps, overlaps, short segments and legacy unsorted files.
+let timings = [(1.0, 1.0), (1.05, 1.2), (2, 6), (3, 3.5), (4, 7), (7, 9)]
+let segmentsForPlayback = timings.map {
+    RecordingTranscriptSegment(speakerID: "a", startTime: $0.0, endTime: $0.1, text: "测试")
+}
+for segments in [segmentsForPlayback, Array(segmentsForPlayback.reversed()), []] {
+    let index = RecordingSubtitleIndex(segments)
+    for tick in 0...1_000 {
+        let time = Double(tick) / 100
+        let expected = segments.first { time >= $0.startTime && time <= max($0.endTime, $0.startTime + 0.1) }
+            ?? segments.last { time >= $0.startTime }
+        check(index.active(at: time) == expected?.id, "字幕高亮边界错误：\(time)")
+    }
+}
+
 print("Recording ASR self-test passed")

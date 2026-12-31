@@ -50,6 +50,8 @@ final class RecordingPlaybackController: NSObject, ObservableObject, AVAudioPlay
     @Published private(set) var duration: TimeInterval = 0
     @Published var playbackRate: Float = 1.0
 
+    var isScrubbing = false
+
     static let supportedRates: [Float] = [1.0, 1.25, 1.5, 2.0]
 
     private var player: AVAudioPlayer?
@@ -125,6 +127,7 @@ final class RecordingPlaybackController: NSObject, ObservableObject, AVAudioPlay
     }
 
     func stop() {
+        isScrubbing = false
         loadGeneration += 1
         loadTask?.cancel()
         loadTask = nil

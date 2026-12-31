@@ -1,75 +1,119 @@
+import AppKit
 import ClipFlowKit
 import SwiftUI
 
-/// Renders large, selectable text without blocking the first frame on layout.
-struct ProgressiveTextView: View {
+/// Keep one scroll view and one selectable document across rapid selections.
+/// Append exact source runs so even a selection spanning blocks stays intact.
+struct ProgressiveTextView: NSViewRepresentable {
+    let recordID: Int64
     let text: String
     let foreground: Color
 
-    @State private var chunks: [TextChunker.Chunk] = []
-    @State private var renderedChunkCount = 0
-    @State private var revealScheduled = false
+    func makeNSView(context: Context) -> PreviewScrollView { PreviewScrollView() }
 
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8.5) {
-                if chunks.isEmpty {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .accessibilityLabel("正在准备文本预览")
-                } else {
-                    ForEach(chunks.indices.prefix(renderedChunkCount), id: \.self) { index in
-                        Text(chunks[index].text)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(foreground)
-                            .lineSpacing(8.5)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .textSelection(.enabled)
-                    }
+    func updateNSView(_ view: PreviewScrollView, context: Context) {
+        view.enqueue(text, id: recordID, color: NSColor(foreground))
+    }
 
-                    if renderedChunkCount < chunks.count {
-                        Color.clear
-                            .frame(height: 1)
-                            .id(renderedChunkCount)
-                            .onAppear(perform: scheduleNextChunk)
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+    final class PreviewScrollView: NSScrollView {
+        private let document = NSTextView(frame: .zero)
+        private var recordID: Int64?
+        private var source: String?
+        private var cursor: TextChunker.Chunks?
+        private var scheduled = false
+        private var attributes: [NSAttributedString.Key: Any] = [:]
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            drawsBackground = false
+            hasVerticalScroller = true
+            autohidesScrollers = false
+            document.drawsBackground = false
+            document.isEditable = false
+            document.isSelectable = true
+            document.isRichText = false
+            document.isVerticallyResizable = true
+            document.isHorizontallyResizable = false
+            document.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            document.autoresizingMask = [.width]
+            document.textContainer?.widthTracksTextView = true
+            document.textContainer?.lineFragmentPadding = 0
+            document.textContainerInset = .zero
+            document.textContainer?.lineBreakMode = .byCharWrapping
+            documentView = document
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 8.5
+            attributes = [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+                          .paragraphStyle: paragraph]
+            contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(scheduleMore),
+                                                   name: NSView.boundsDidChangeNotification, object: contentView)
         }
-        .task(id: text, prepareChunks)
-    }
 
-    private func prepareChunks() async {
-        chunks = []
-        renderedChunkCount = 0
-        revealScheduled = false
+        required init?(coder: NSCoder) { nil }
 
-        let source = text
-        let prepared = await Task.detached(priority: .userInitiated) {
-            TextChunker.chunks(from: source)
-        }.value
+        private var pending: (String, Int64, NSColor)?
 
-        guard !Task.isCancelled else { return }
-        chunks = prepared
-        renderedChunkCount = min(1, prepared.count)
-    }
-
-    private func scheduleNextChunk() {
-        guard !revealScheduled, renderedChunkCount < chunks.count else { return }
-        revealScheduled = true
-
-        Task { @MainActor in
-            // Give AppKit a run-loop turn between chunks so switching tabs stays responsive.
-            await Task.yield()
-            guard renderedChunkCount < chunks.count else {
-                revealScheduled = false
+        // Coalesce changes within the current selection transaction. The first
+        // paint stays synchronous, later selections never build stale documents.
+        func enqueue(_ text: String, id: Int64, color: NSColor) {
+            if recordID == nil {
+                display(text, recordID: id, color: color)
                 return
             }
-            renderedChunkCount += 1
-            revealScheduled = false
+            let alreadyScheduled = pending != nil
+            pending = (text, id, color)
+            guard !alreadyScheduled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let (text, id, color) = self.pending else { return }
+                self.pending = nil
+                self.display(text, recordID: id, color: color)
+            }
+        }
+
+        func display(_ text: String, recordID: Int64, color: NSColor) {
+            let colorChanged = attributes[.foregroundColor] as? NSColor != color
+            attributes[.foregroundColor] = color
+            guard self.recordID != recordID || source != text else {
+                if colorChanged { document.textColor = color }
+                return
+            }
+            self.recordID = recordID
+            source = text
+            cursor = TextChunker.Chunks(text, targetLength: 480, maximumLength: 720)
+            if document.selectedRange() != NSRange(location: 0, length: 0) {
+                document.setSelectedRange(NSRange(location: 0, length: 0))
+            }
+            if let first = nextRun() { document.textStorage?.setAttributedString(first) }
+            if contentView.bounds.minY != 0 { document.scroll(.zero) }
+            scheduleMore()
+        }
+
+        override func layout() {
+            super.layout()
+            scheduleMore()
+        }
+
+        /// Prefetch a short distance below the viewport. Coalesce layout and
+        /// scroll notifications and always read from the latest cursor.
+        @objc private func scheduleMore() {
+            guard cursor != nil, !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                guard self.cursor != nil, self.window != nil, self.contentSize.width > 0,
+                      self.document.bounds.height < self.contentView.bounds.maxY + 100 else { return }
+                if let run = self.nextRun() {
+                    self.document.textStorage?.append(run)
+                    self.scheduleMore()
+                }
+            }
+        }
+
+        private func nextRun() -> NSAttributedString? {
+            guard let block = cursor?.next() else { cursor = nil; return nil }
+            return NSAttributedString(string: block.text + block.trailingSeparator, attributes: attributes)
         }
     }
 }

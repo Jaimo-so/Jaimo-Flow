@@ -202,7 +202,16 @@ final class ScreenshotExtension: ObservableObject {
         view.autoresizingMask = [.width, .height]
         panel.contentView = view
         windows.append(panel)
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if animate { panel.alphaValue = 0 }
         panel.orderFrontRegardless()
+        if animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = FlowMotion.selectionDuration
+                context.timingFunction = FlowMotion.windowTiming(opening: true)
+                panel.animator().alphaValue = 1
+            }
+        }
     }
 }
 

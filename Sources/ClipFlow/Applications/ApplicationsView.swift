@@ -282,17 +282,7 @@ struct ApplicationsView: View {
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
                         .accessibilityLabel("搜索应用")
-                    if !model.query.isEmpty {
-                        Button {
-                            model.query = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(theme.muted)
-                        }
-                        .buttonStyle(FlowIconButtonStyle())
-                        .accessibilityLabel("清空应用搜索")
-                        .help("清空搜索")
-                    }
+                    FlowClearSearch(query: $model.query, label: "清空应用搜索")
                 }
                 .padding(.horizontal, 11)
                 .frame(width: 260, height: 36)
@@ -413,12 +403,14 @@ struct ApplicationsView: View {
     }
 
     private func allApplicationsPane(_ theme: ClipFlowTheme) -> some View {
-        VStack(spacing: 0) {
+        let matches = model.filteredApplications
+        return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("全部应用")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
-                Text("\(model.filteredApplications.count) 个应用")
+                Text("\(matches.count) 个应用")
+                    .flowReplacement(matches.count, numeric: true)
                     .font(.system(size: 10.5))
                     .foregroundStyle(theme.muted)
                     .monospacedDigit()
@@ -437,13 +429,14 @@ struct ApplicationsView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
                     Text(errorMessage)
+                        .flowReplacement(errorMessage)
                         .lineLimit(2)
                     Spacer()
                     Button(action: model.clearError) {
                         Image(systemName: "xmark")
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FlowRowButtonStyle())
                     .accessibilityLabel("关闭应用错误提示")
                 }
                 .font(.system(size: 11))
@@ -456,7 +449,7 @@ struct ApplicationsView: View {
 
             if model.isLoading {
                 applicationSkeleton(theme)
-            } else if model.filteredApplications.isEmpty {
+            } else if matches.isEmpty {
                 VStack(spacing: 9) {
                     Image(systemName: "app.dashed")
                         .font(.system(size: 22))
@@ -473,7 +466,7 @@ struct ApplicationsView: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 9)], spacing: 9) {
-                        ForEach(model.filteredApplications) { application in
+                        ForEach(matches) { application in
                             ApplicationTile(application: application, model: model)
                         }
                     }
@@ -482,6 +475,7 @@ struct ApplicationsView: View {
             }
         }
         .padding(17)
+        .flowFeedback(model.isLoading, animation: FlowMotion.content)
     }
 
     private func applicationSkeleton(_ theme: ClipFlowTheme) -> some View {

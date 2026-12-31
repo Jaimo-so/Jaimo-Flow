@@ -165,6 +165,7 @@ struct IslandRootView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var navigationHighlight
 
     var body: some View {
         let theme = ClipFlowTheme(scheme: colorScheme)
@@ -181,7 +182,7 @@ struct IslandRootView: View {
 
             if let message = model.toastMessage {
                 IslandToast(message: message)
-                    .transition(FlowMotion.reveal(reduceMotion: reduceMotion, distance: 10))
+                    .transition(FlowMotion.reveal(reduceMotion: reduceMotion, distance: 6))
                     .zIndex(40)
             }
         }
@@ -203,13 +204,20 @@ struct IslandRootView: View {
                 .disabled(libraryModalOpen)
                 .accessibilityHidden(libraryModalOpen)
             ZStack {
-                if shell.destination != .terminal {
-                    destinationContent
-                        .disabled(isLibraryDestination && model.libraryDialogOpen)
+                ZStack {
+                    if shell.destination != .terminal {
+                        destinationContent
+                            .transaction { $0.animation = nil }
+                            .transition(reduceMotion ? .identity : FlowMotion.arrival)
+                            .disabled(isLibraryDestination && model.libraryDialogOpen)
+                    }
                 }
+                .animation(reduceMotion ? nil : FlowMotion.selection, value: shell.destination)
                 if let terminalSession = shell.terminalSession {
                     TerminalWorkspace(session: terminalSession, active: shell.destination == .terminal)
                         .opacity(shell.destination == .terminal ? 1 : 0)
+                        .animation(!reduceMotion && shell.destination == .terminal ? FlowMotion.selection : nil,
+                                   value: shell.destination)
                         .allowsHitTesting(shell.destination == .terminal)
                         .accessibilityHidden(shell.destination != .terminal)
                 }
@@ -246,6 +254,8 @@ struct IslandRootView: View {
                 width: proxy.size.width, destinationCount: shell.availableDestinations.count
             )
             let showBrandName = proxy.size.width >= 800
+            // Reclaim the two capsule gutters near the brand/label breakpoints.
+            let labelPadding: CGFloat = hasSevenDestinations ? (proxy.size.width < 824 ? 8 : 10) : 12
             ZStack {
                 HStack {
                     HStack(spacing: 6) {
@@ -276,21 +286,15 @@ struct IslandRootView: View {
                                     .foregroundStyle(selected ? theme.accent : theme.foregroundSecondary)
                                 if showLabels {
                                     Text(destination.title)
-                                        .fontWeight(selected ? .semibold : .medium)
+                                        .fontWeight(.medium)
                                 }
                             }
                             .font(.system(size: 12))
                             .foregroundStyle(selected ? theme.foreground : theme.foregroundSecondary)
                             .fixedSize()
-                            .padding(.horizontal, showLabels ? (hasSevenDestinations ? 10 : 12) : 9)
+                            .padding(.horizontal, showLabels ? labelPadding : 9)
                             .frame(minWidth: showLabels ? 58 : 34, minHeight: 32)
-                            .background {
-                                if selected {
-                                    Capsule().fill(theme.chipHigh)
-                                        .overlay { Capsule().strokeBorder(theme.highlight) }
-                                        .shadow(color: .black.opacity(0.09), radius: 3, y: 2)
-                                }
-                            }
+                            .matchedGeometryEffect(id: destination, in: navigationHighlight)
                             .contentShape(Capsule())
                         }
                         .buttonStyle(IslandNavigationButtonStyle())
@@ -299,6 +303,14 @@ struct IslandRootView: View {
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
+                .background {
+                    Capsule().fill(theme.chipHigh)
+                        .overlay { Capsule().strokeBorder(theme.highlight) }
+                        .shadow(color: .black.opacity(0.09), radius: 3, y: 2)
+                        .matchedGeometryEffect(id: shell.destination, in: navigationHighlight, isSource: false)
+                        .allowsHitTesting(false)
+                }
+                .animation(reduceMotion ? nil : FlowMotion.navigation, value: shell.destination)
                 .padding(4)
                 .flowGlass(Capsule(), fill: theme.chip, theme: theme)
                 .shadow(color: .black.opacity(0.07), radius: 5, y: 3)
@@ -409,11 +421,9 @@ private struct IslandNavigationButtonStyle: ButtonStyle {
                     .fill(hovering ? ClipFlowTheme(scheme: colorScheme).chip.opacity(0.5) : .clear)
             }
             .opacity(configuration.isPressed ? 0.72 : 1)
+            .flowFeedback(hovering)
+            .flowFeedback(configuration.isPressed, animation: FlowMotion.press)
             .onHover { hovering = $0 }
-            .transaction {
-                $0.animation = nil
-                $0.disablesAnimations = true
-            }
     }
 }
 
@@ -426,6 +436,7 @@ private struct IslandToast: View {
         VStack {
             Spacer()
             Text(message)
+                .flowReplacement(message)
                 .font(.system(size: 12.5))
                 .foregroundStyle(theme.foreground)
                 .padding(.horizontal, 15)

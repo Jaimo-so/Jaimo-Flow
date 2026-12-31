@@ -242,6 +242,7 @@ struct SettingsView: View {
                             HStack(alignment: .center, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(updater.statusText)
+                                        .flowReplacement(updater.statusText)
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(
                                             updater.errorMessage == nil
@@ -321,7 +322,7 @@ struct SettingsView: View {
                                                 .frame(width: 24, height: 24)
                                                 .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(FlowRowButtonStyle())
                                         .foregroundStyle(
                                             hoveredExcludedID == app.id ? theme.danger.opacity(0.95) : theme.muted
                                         )
@@ -331,6 +332,7 @@ struct SettingsView: View {
                                                 : Color.clear
                                         )
                                         .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        .flowFeedback(hoveredExcludedID == app.id)
                                         .onHover { hovering in
                                             hoveredExcludedID = hovering ? app.id : nil
                                         }
@@ -349,6 +351,7 @@ struct SettingsView: View {
                                 .buttonStyle(GlassButtonStyle(kind: .danger))
                                 .fixedSize()
                                 .padding(.top, 7)
+                                .flowReplacement(clearArmed)
                                 .accessibilityHint("点击后需要在八秒内再次确认")
 
                             Text(clearHint)
@@ -409,6 +412,7 @@ struct SettingsView: View {
                 Spacer()
                 settingsNote("已开启 \(count)/\(total)", theme: theme)
                     .monospacedDigit()
+                    .flowReplacement(count, numeric: true)
                 if count != total || preferences.navigationDisplayStyle != .iconAndTitle {
                     Button("恢复默认", action: preferences.resetNavigationPreferences)
                         .buttonStyle(GlassButtonStyle(kind: .normal))

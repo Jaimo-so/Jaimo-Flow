@@ -236,6 +236,7 @@ struct MemoLibraryOverlay: View {
                         Label("新建", systemImage: "plus")
                     }
                     .buttonStyle(GlassButtonStyle(kind: .primary))
+                    .fixedSize()
                     Button(action: close) {
                         Image(systemName: "xmark")
                             .frame(width: 30, height: 30)
@@ -257,7 +258,7 @@ struct MemoLibraryOverlay: View {
                         }
                         .padding(9)
                     }
-                    .frame(width: 210)
+                    .frame(minWidth: 135, idealWidth: 180, maxWidth: 210)
 
                     Divider().overlay(theme.hairline)
 
@@ -274,6 +275,8 @@ struct MemoLibraryOverlay: View {
 
                             HStack {
                                 Text(selected.updatedAt.formatted(.dateTime.year().month().day().hour().minute()))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                     .font(.system(size: 10))
                                     .foregroundStyle(theme.muted)
                                 Spacer()
@@ -291,6 +294,7 @@ struct MemoLibraryOverlay: View {
                                         deleteArmed = true
                                     }
                                 }
+                                .flowReplacement(deleteArmed)
                                 .buttonStyle(GlassButtonStyle(kind: deleteArmed ? .danger : .normal))
                                 .accessibilityHint("点击后需要再次确认")
                             }
@@ -314,12 +318,13 @@ struct MemoLibraryOverlay: View {
                     }
                 }
             }
-            .frame(width: 720, height: 480)
+            .frame(maxWidth: 720, maxHeight: 480)
             .background(VisualEffectBackground())
             .background(theme.glass.opacity(0.98))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(theme.hairline, lineWidth: 0.7))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .shadow(color: .black.opacity(0.56), radius: 34, y: 20)
+            .padding(12)
             .onTapGesture { }
         }
         .onAppear {
@@ -349,7 +354,7 @@ struct MemoLibraryOverlay: View {
             model.selectedID = item.id
         } label: {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: item.isPinned ? "pin.fill" : "note.text")
+                FlowSymbol(item.isPinned ? "pin.fill" : "note.text")
                     .font(.system(size: 10.5))
                     .foregroundStyle(item.isPinned ? theme.star : theme.muted)
                     .frame(width: 16, height: 18)
@@ -370,7 +375,8 @@ struct MemoLibraryOverlay: View {
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlowRowButtonStyle())
+        .flowFeedback(model.selectedID == item.id)
         .accessibilityAddTraits(model.selectedID == item.id ? .isSelected : [])
     }
 

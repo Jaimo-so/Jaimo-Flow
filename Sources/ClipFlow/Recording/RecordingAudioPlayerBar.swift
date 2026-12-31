@@ -15,7 +15,7 @@ struct RecordingAudioPlayerBar: View {
             Button {
                 playback.togglePlayPause(for: recording.url)
             } label: {
-                Image(systemName: isCurrent && playback.isPlaying ? "pause.fill" : "play.fill")
+                FlowSymbol(isCurrent && playback.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .frame(width: 14)
             }
@@ -36,9 +36,11 @@ struct RecordingAudioPlayerBar: View {
                         playback.seek(to: newValue, for: recording.url, autoPlay: false)
                     }
                 ),
-                in: 0...max(displayDuration, 0.1)
+                in: 0...max(displayDuration, 0.1),
+                onEditingChanged: { playback.isScrubbing = $0 }
             )
             .tint(theme.accent)
+            .onDisappear { playback.isScrubbing = false }
 
             Text(RecordingTranscript.formatTimestamp(displayDuration))
                 .font(.system(size: 11.5, design: .monospaced))
@@ -60,6 +62,7 @@ struct RecordingAudioPlayerBar: View {
                 }
             } label: {
                 Text(rateLabel(playback.playbackRate))
+                    .flowReplacement(playback.playbackRate)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(theme.foregroundSecondary)
                     .padding(.horizontal, 8)

@@ -19,48 +19,41 @@ public enum TextChunker {
         targetLength: Int = defaultTargetLength,
         maximumLength: Int = defaultMaximumLength
     ) -> [Chunk] {
-        guard !text.isEmpty else { return [Chunk(text: "", trailingSeparator: "")] }
+        Array(Chunks(text, targetLength: targetLength, maximumLength: maximumLength))
+    }
 
-        let targetLength = max(1, targetLength)
-        let maximumLength = max(targetLength, maximumLength)
-        var chunks: [Chunk] = []
-        var chunkStart = text.startIndex
-        var index = text.startIndex
-        var characterCount = 0
+    /// Advances only as far as the next visible block. A terminal line break
+    /// still produces an empty trailing block, just like the eager API.
+    public struct Chunks: Sequence, IteratorProtocol, Sendable {
+        private let text: String
+        private let target: Int
+        private let maximum: Int
+        private var start: String.Index?
 
-        while index < text.endIndex {
-            let nextIndex = text.index(after: index)
-            characterCount += 1
+        public init(_ text: String, targetLength: Int = defaultTargetLength,
+                    maximumLength: Int = defaultMaximumLength) {
+            self.text = text
+            target = Swift.max(1, targetLength)
+            maximum = Swift.max(target, maximumLength)
+            start = text.startIndex
+        }
 
-            if text[index].isNewline, characterCount >= targetLength {
-                chunks.append(
-                    Chunk(
-                        text: String(text[chunkStart..<index]),
-                        trailingSeparator: String(text[index..<nextIndex])
-                    )
-                )
-                chunkStart = nextIndex
-                characterCount = 0
-            } else if characterCount >= maximumLength {
-                chunks.append(
-                    Chunk(
-                        text: String(text[chunkStart..<nextIndex]),
-                        trailingSeparator: ""
-                    )
-                )
-                chunkStart = nextIndex
-                characterCount = 0
+        public mutating func next() -> Chunk? {
+            guard let first = start else { return nil }
+            var index = first
+            var count = 0
+            while index < text.endIndex {
+                let next = text.index(after: index)
+                count += 1
+                if count >= target, text[index].isNewline {
+                    start = next
+                    return Chunk(text: String(text[first..<index]), trailingSeparator: String(text[index..<next]))
+                }
+                index = next
+                if count >= maximum { break }
             }
-
-            index = nextIndex
+            start = index < text.endIndex ? index : nil
+            return Chunk(text: String(text[first..<index]), trailingSeparator: "")
         }
-
-        if chunkStart < text.endIndex {
-            chunks.append(Chunk(text: String(text[chunkStart...]), trailingSeparator: ""))
-        } else if let last = chunks.last, !last.trailingSeparator.isEmpty {
-            chunks.append(Chunk(text: "", trailingSeparator: ""))
-        }
-
-        return chunks
     }
 }

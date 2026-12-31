@@ -16,6 +16,8 @@ final class TranslationExtension: ObservableObject {
     @Published var result = ""
     @Published var target = "zh-Hans"
     @Published var requestID = 0
+    @Published private(set) var recognizing = false
+    @Published var translating = false
     @Published var history: [TranslationRecord]
     private var hotKey: HotKeyManager?
     private var session: CaptureSession?
@@ -41,7 +43,7 @@ final class TranslationExtension: ObservableObject {
     }
     func stop() {
         running = false; hotKey = nil; session?.cancel(); session = nil
-        recognitionTask?.cancel(); recognitionTask = nil
+        cancelPending()
         window?.close(); window = nil; defaults.set(false, forKey: enabledKey)
     }
     func uninstall() { stop(); installed = false; defaults.set(false, forKey: installedKey); error = nil }
@@ -83,9 +85,17 @@ final class TranslationExtension: ObservableObject {
         else if let text = NSPasteboard.general.string(forType: .string) { source = text; translate() }
         else { error = "剪贴板中没有文字或图片。" }
     }
+    func cancelPending() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        recognizing = false
+        translating = false
+    }
     func recognize(_ image: NSImage) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { error = "无法读取图片。"; show(); return }
-        recognitionTask?.cancel(); error = nil; source = "正在识别文字…"; result = ""; show()
+        cancelPending()
+        recognizing = true
+        error = nil; source = ""; result = ""; show()
         recognitionTask = Task { [weak self] in
             do {
                 let text = try await Task.detached(priority: .userInitiated) { () -> String in
@@ -95,15 +105,23 @@ final class TranslationExtension: ObservableObject {
                     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
                 }.value
                 guard !Task.isCancelled, let self, self.running else { return }
+                self.recognizing = false
+                self.recognitionTask = nil
                 self.source = text
                 if text.isEmpty { self.error = "没有识别到文字，请调整选区或尝试更清晰的图片。" }
                 else { self.translate() }
-            } catch { guard !Task.isCancelled else { return }; self?.source = ""; self?.error = "文字识别失败：\(error.localizedDescription)" }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.recognizing = false
+                self?.recognitionTask = nil
+                self?.error = "文字识别失败：\(error.localizedDescription)"
+            }
         }
     }
     func translate() {
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = "请输入需要翻译的文字。"; return }
-        error = nil; result = ""; requestID += 1; show()
+        if recognizing { cancelPending() }
+        error = nil; result = ""; translating = true; requestID += 1; show()
     }
     func saveResult(source: String, result: String, target: String) {
         history.insert(TranslationRecord(source: source, result: result, target: target, date: Date()), at: 0)
@@ -139,41 +157,62 @@ private struct TranslationExtensionView: View {
             if showHistory {
                 HStack { Text("翻译历史").font(.headline); Spacer(); Button("清空历史") { model.clearHistory() } }
                 List(model.history) { item in
-                    Button { model.source = item.source; model.result = item.result; model.target = item.target; showHistory = false } label: {
+                    Button { model.cancelPending(); model.error = nil; model.source = item.source; model.result = item.result; model.target = item.target; showHistory = false } label: {
                         VStack(alignment: .leading, spacing: 4) { Text(item.source).lineLimit(2); Text(item.result).foregroundStyle(.secondary).lineLimit(2) }
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(FlowRowButtonStyle())
                 }
             } else {
-                HStack { Text("原文").font(.headline); Spacer(); Button("复制原文") { model.copy(model.source) } }
-                TextEditor(text: $model.source).font(.system(size: 14)).frame(minHeight: 110).border(Color.secondary.opacity(0.2))
+                HStack(spacing: 6) {
+                    Text(model.recognizing ? "正在识别文字…" : "原文")
+                        .font(.headline).flowReplacement(model.recognizing)
+                    if model.recognizing { ProgressView().controlSize(.mini) }
+                    Spacer()
+                    Button("复制原文") { model.copy(model.source) }.disabled(model.source.isEmpty)
+                }
+                TextEditor(text: $model.source).disabled(model.recognizing).font(.system(size: 14)).frame(minHeight: 110).border(Color.secondary.opacity(0.2))
                 HStack {
                     Text("翻译为")
                     Picker("目标语言", selection: $model.target) { ForEach(languages, id: \.1) { Text($0.0).tag($0.1) } }.labelsHidden().frame(width: 130)
-                    Button("翻译") { model.translate() }.keyboardShortcut(.return, modifiers: .command)
+                    Button("翻译") { model.translate() }.disabled(model.recognizing || model.translating).keyboardShortcut(.return, modifiers: .command)
                     Spacer(); Button("复制译文") { model.copy(model.result) }.disabled(model.result.isEmpty)
                 }
-                Text("译文").font(.headline)
+                HStack(spacing: 6) {
+                    Text(model.translating ? "正在翻译…" : "译文")
+                        .font(.headline).flowReplacement(model.translating)
+                    if model.translating { ProgressView().controlSize(.mini) }
+                }
                 ScrollView { Text(model.result.isEmpty ? "译文将在这里显示" : model.result).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(model.result.isEmpty ? .secondary : .primary) }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            if let error = model.error { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
+            if let error = model.error { Text(error).flowReplacement(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
             Text("截图快捷键 ⌃⌥S · 首次翻译时，系统可能提示下载语言资源。") .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18)
-        .onChange(of: model.requestID) { _ in
-            pendingID = model.requestID; pendingSource = model.source; pendingTarget = model.target
-            configuration = TranslationSession.Configuration(source: nil, target: Locale.Language(identifier: pendingTarget))
-            configuration?.invalidate()
+        .onAppear {
+            if model.translating && pendingID != model.requestID { prepareTranslation() }
         }
+        .onChange(of: model.requestID) { _ in prepareTranslation() }
         .translationTask(configuration) { session in
+            guard model.translating else { return }
             let source = pendingSource, target = pendingTarget, id = pendingID
             do {
                 let response = try await session.translate(source)
-                guard id == model.requestID, model.running else { return }
+                guard id == model.requestID, model.running, model.translating else { return }
+                model.translating = false
                 model.result = response.targetText; model.saveResult(source: source, result: response.targetText, target: target)
             } catch {
-                guard id == model.requestID, model.running else { return }
+                guard id == model.requestID, model.running, model.translating else { return }
+                model.translating = false
                 model.error = "翻译失败：\(error.localizedDescription)。请检查语言资源是否已下载。"
             }
         }
+    }
+
+    private func prepareTranslation() {
+        guard model.translating else { return }
+        pendingID = model.requestID
+        pendingSource = model.source
+        pendingTarget = model.target
+        configuration = TranslationSession.Configuration(source: nil, target: Locale.Language(identifier: pendingTarget))
+        configuration?.invalidate()
     }
 }

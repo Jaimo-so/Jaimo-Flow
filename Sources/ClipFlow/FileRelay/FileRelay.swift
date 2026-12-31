@@ -475,9 +475,10 @@ struct FileRelayPanelView: View {
 
         ZStack {
             FlowWindowBackground(theme: theme)
-            if model.isDropTargeted {
-                theme.accentWash
-            }
+            theme.accentWash
+                .opacity(model.isDropTargeted ? 1 : 0)
+                .flowFeedback(model.isDropTargeted, animation: FlowMotion.press)
+                .allowsHitTesting(false)
 
             if model.items.isEmpty {
                 Image(systemName: "tray.and.arrow.down")
@@ -487,7 +488,7 @@ struct FileRelayPanelView: View {
             } else {
                 GeometryReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        LazyHStack(spacing: 10) {
                             ForEach(model.items) { item in
                                 fileTile(item, theme: theme)
                             }
@@ -520,6 +521,7 @@ struct FileRelayPanelView: View {
         .overlay(alignment: .bottom) {
             if let error = model.errorMessage {
                 Text(error)
+                    .flowReplacement(error)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(theme.foreground)
                     .lineLimit(2)
@@ -544,6 +546,7 @@ struct FileRelayPanelView: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 46, height: 46)
+                .flowReplacement(thumbnail != nil)
                 .clipShape(RoundedRectangle(cornerRadius: thumbnail == nil ? 0 : 6, style: .continuous))
             Text(item.originalName)
                 .font(.system(size: 11, weight: .regular))

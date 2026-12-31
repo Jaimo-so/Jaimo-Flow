@@ -30,6 +30,18 @@ struct MirrorWidgetView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if cameraModel.status == .requesting || (model.isLoadingMirrorPhoto && model.mirrorPhotoURL != nil) {
+                    ProgressView().controlSize(.small).padding(8)
+                        .background(.regularMaterial, in: Circle())
+                        .accessibilityLabel(cameraModel.status == .requesting ? "正在准备摄像头" : "正在更换照片")
+                } else if let message = feedback {
+                    Text(message).font(.caption).multilineTextAlignment(.center)
+                        .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(8)
+                        .flowReplacement(message)
+                }
+            }
             .contentShape(Rectangle())
             .onTapGesture {
                 guard !editing else { return }
@@ -60,6 +72,14 @@ struct MirrorWidgetView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(cameraModel.isRunning ? "镜子实时画面" : "镜子照片")
             .accessibilityHint(cameraModel.isRunning ? "点击关闭摄像头；右键管理照片" : "点击打开摄像头；右键管理照片")
+        }
+    }
+
+    private var feedback: String? {
+        switch cameraModel.status {
+        case .denied, .unavailable, .failed: return cameraModel.statusText
+        case .idle: return model.mirrorPhotoError
+        case .running, .requesting: return nil
         }
     }
 

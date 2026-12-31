@@ -83,6 +83,20 @@ do {
         "文章分片超过最大长度"
     )
 
+    for source in ["", "甲", "甲乙", "甲乙\r\n", "👨‍👩‍👧‍👦\n\n末尾\n", String(repeating: "😀字\n", count: 4_000)] {
+        var cursor = TextChunker.Chunks(source, targetLength: 2, maximumLength: 3)
+        var restored = ""
+        while let part = cursor.next() {
+            try require(part.text.count <= 3, "惰性预览超出分块上限")
+            restored += part.text + part.trailingSeparator
+        }
+        try require(restored == source && cursor.next() == nil, "惰性分块丢失字符或重复输出")
+    }
+    var ending = TextChunker.Chunks("字\r\n", targetLength: 2, maximumLength: 2)
+    try require(ending.next() == .init(text: "字", trailingSeparator: "\r\n")
+                && ending.next() == .init(text: "", trailingSeparator: "") && ending.next() == nil,
+                "末尾换行后应保留空行")
+
     let unbrokenText = String(repeating: "🙂", count: 360)
     let unbrokenChunks = TextChunker.chunks(from: unbrokenText, targetLength: 90, maximumLength: 100)
     try require(
